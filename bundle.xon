@@ -9,6 +9,6 @@
 (requires-release "v0.65.0")
 
 ; Each pane's screen is kept by the screen emulator library.
-(requires-bundle "vt" "v0.1.0" "jonruttan/x-lib-vt")
+(requires-bundle "vt" "v0.2.0" "jonruttan/x-lib-vt")
 
 (entry run)
