@@ -31,7 +31,7 @@
 
 (module tmux/capture)
 
-(import vt/vt vt-line vt-line-attr vt-line-marks vt-history vt-size vt-style-word)
+(import vt/vt vt-line vt-line-attr vt-line-marks vt-history vt-size vt-style-flags vt-style-fg vt-style-bg)
 (import x/core/doors ptr-ref ptr-set! str-make str->ptr str-byte-len str-byte-sub)
 
 (import tmux/num tmux-num)
@@ -89,7 +89,7 @@
              (if (= c n) (pair acc last)
                ((fn (_ a)
                   (def stop ((fn (more k) (if (if (< k n) (= (vt-line-attr h line k) a) #f) (more (+ k 1)) k)) c))
-                  (self stop a (Str8 append acc (%codes esc (vt-style-word h last) (vt-style-word h a))
+                  (self stop a (Str8 append acc (%codes esc h last a)
                                  (doubled (vt-line h line c stop)))))
                 (vt-line-attr h line c))))
            0 last ""))))
@@ -117,24 +117,26 @@
 ; The attribute bits by their SGR parameter, in tmux's order.
 (def %attributes (lit ((1 . 1) (2 . 2) (4 . 3) (8 . 4) (16 . 5) (32 . 7) (64 . 8) (128 . 9))))
 
-; What takes a cell in style LAST to style NEXT, both style words: ESC is
-; ESC's text.
+; What takes a cell in style LAST to style NEXT, both screen H's style
+; numbers: ESC is ESC's text.
 (def %codes
-  (fn (_ esc last next)
-    (def lost (not (null? (List find (fn (_ a) (if (= 0 (& last (first a))) #f (= 0 (& next (first a))))) %attributes))))
-    (def had (if lost 0 last))
-    (def gained (List filter (fn (_ a) (if (= 0 (& next (first a))) #f (= 0 (& had (first a))))) %attributes))
+  (fn (_ esc h last next)
+    (def was (vt-style-flags h last))
+    (def now (vt-style-flags h next))
+    (def lost (not (null? (List find (fn (_ a) (if (= 0 (& was (first a))) #f (= 0 (& now (first a))))) %attributes))))
+    (def had (if lost 0 was))
+    (def gained (List filter (fn (_ a) (if (= 0 (& now (first a))) #f (= 0 (& had (first a))))) %attributes))
     (def params (List append (if lost (list 0) ()) (List map rest gained)))
     (def sgr (fn (_ ps) (Str8 append esc "[" (Str8 join ";" (List map %num ps)) "m")))
     (def colour
-      (fn (_ shift base bright ext)
-        (def new (%colour (& (>> next shift) 67108863) base bright ext))
-        (def old (%colour (& (>> last shift) 67108863) base bright ext))
+      (fn (_ style base bright ext)
+        (def new (%colour (style h next) base bright ext))
+        (def old (%colour (style h last) base bright ext))
         (match
           ((if lost (= (first new) (+ ext 1)) #f) "")
           ((if (not lost) (%same? new old) #f) "")
           (#t (sgr new)))))
-    (Str8 append (if (null? params) "" (sgr params)) (colour 8 30 90 38) (colour 34 40 100 48))))
+    (Str8 append (if (null? params) "" (sgr params)) (colour vt-style-fg 30 90 38) (colour vt-style-bg 40 100 48))))
 (def %same?
   (fn (self a b) (if (null? a) (null? b) (if (null? b) #f (if (= (first a) (first b)) (self (rest a) (rest b)) #f)))))
 
