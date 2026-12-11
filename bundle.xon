@@ -6,7 +6,7 @@
 ; ambient: a screen is bytes and words, none of the tower.
 (dialect he)
 
-(requires-release "v0.68.0")
+(requires-release "v0.69.0")
 
 ; Each pane's screen is kept by the screen emulator library.
 (requires-bundle "vt" "v0.2.0" "jonruttan/x-lib-vt")
