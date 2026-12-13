@@ -91,7 +91,9 @@
 #             kill-session, capture-pane, wait-for, pipe-pane,
 #             run-shell, if-shell, #() and setw, set-environment and
 #             show-environment, set-hook, show-hooks and the hooks going
-#             off, the buffers' set-buffer, list-buffers, delete-buffer and
+#             off, swap-window, move-window, break-pane and join-pane
+#             within and across sessions, the buffers' set-buffer,
+#             list-buffers, delete-buffer and
 #             paste-buffer -b, and the errors of each
 #
 # x-tmux runs from a shell in a tmux pane, each on a socket of its own, -f
@@ -997,6 +999,21 @@ lines"; said $1 setb -a -b named "+more"; said $1 setb ""
 	said $1 pasteb -b nosuch
 }
 both "the buffers: set-buffer, list-buffers' forms, renames, delete-buffer and their errors" buffered
+moved() {
+	ws() { sleep 1; $1 lsw -t "$2" -F '#I:#W:#{window_panes}#{?window_active,*,}' | tr '\n' ' '; echo; }
+	$1 new -d -s mv $(sized $1); $1 renamew -t mv:0 a; $1 neww -d -t mv: -n b; $1 neww -d -t mv: -n c; $1 neww -d -t mv:5 -n f
+	said $1 swapw -s mv:0 -t mv:2; ws $1 mv; said $1 swapw -d -s mv:0 -t mv:2; ws $1 mv; said $1 swapw -t mv:7
+	said $1 movew -s mv:1 -t mv:2; said $1 movew -s mv:1 -t mv:3; ws $1 mv; said $1 movew -d -s mv:3 -t mv:1; ws $1 mv
+	said $1 movew -a -s mv:5 -t mv:0; ws $1 mv; said $1 movew -k -s mv:0 -t mv:2; ws $1 mv; said $1 movew -r -t mv; ws $1 mv
+	said $1 movew -s mv:9 -t mv:3; said $1 movew -s mv:0 -t mv:0
+	said $1 splitw -t mv:0; said $1 breakp -s mv:0.1 -t mv:1; said $1 breakp -d -n nm -s mv:0.1; ws $1 mv
+	said $1 breakp -s mv:1; ws $1 mv
+	said $1 joinp -s mv:0 -t mv:0; said $1 joinp -s mv:4 -t mv:0; ws $1 mv; said $1 joinp -d -h -s mv:2 -t mv:0.1; ws $1 mv
+	$1 lsp -t mv:0 -F '#P:#{pane_width}#{?pane_active,*,}' | tr '\n' ' '; echo
+	$1 new -d -s mw $(sized $1); said $1 movew -s mv:3 -t mw:; ws $1 mv; ws $1 mw; said $1 breakp -s mw:0 -t mv:; ws $1 mv; ws $1 mw
+	$1 kill-session -t mv
+}
+both "swap-window, move-window -a -k -r -d, break-pane, join-pane and their refusals, across sessions" moved
 released() {
 	(sleep 1; $1 kill-server) &
 	said $1 wait-for never

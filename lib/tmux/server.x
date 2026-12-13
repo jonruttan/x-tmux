@@ -346,6 +346,14 @@
     (File close (%pane-fd p))
     (ptr-call %c-waitpid (%pane-pid p) 0 0)
     (set! %pending (List filter (fn (_ w) (not (= (first w) (%pane-fd p)))) %pending))
+    (%take-pane! id)))
+
+; Pane ID taken out of the session entered, its program left running:
+; its space in its window given back, the window closed with its last
+; pane.  Answers its record.
+(def %take-pane!
+  (fn (_ id)
+    (def p (%pane id))
     (set! %panes (List filter (fn (_ q) (not (= (%pane-id q) id))) %panes))
     (set! %recent (List filter (fn (_ x) (not (= x id))) %recent))
     (%save-window!)
@@ -361,7 +369,8 @@
             (%window-set! (first w) 8 (List filter (fn (_ x) (not (= x id))) order))
             (if (= (first w) %window)
               (do (set! %tree tree) (set! %active active) (%redraw!))
-              (%place! (%window-at (first w)))))))))
+              (%place! (%window-at (first w)))))))
+    p))
 
 ; Whether pane ID is in TREE.
 (def %holds? (fn (_ tree id) (not (null? (List find (fn (_ x) (= x id)) (layout-panes tree))))))
@@ -680,6 +689,204 @@
            (List filter (fn (_ w) (< (first w) i)) %windows))
           ((fn (_ j) (set! %last (rest %last)) (%show-window! (%window-at j))) (first %last))))
       (#t (do (%draw-status) (set! %touched #t))))))
+
+; --- moving windows and panes --------------------------------------------
+
+; The lowest number no window of the session entered has.
+(def %free-index (fn (_) ((fn (self i) (if (null? (%window-at i)) i (self (+ i 1)))) 0)))
+
+; Window I taken out of the session entered as %close-window! closes it,
+; its panes' programs left running: (WINDOW . PANES), its record and its
+; panes'.
+(def %take-window!
+  (fn (_ i)
+    (%save-window!)
+    (def w (%window-at i))
+    (def ids (layout-panes (List ref 1 w)))
+    (def in? (fn (_ id) (List any? (fn (_ x) (= x id)) ids)))
+    (def ps (List filter (fn (_ p) (in? (%pane-id p))) %panes))
+    (set! %panes (List filter (fn (_ p) (not (in? (%pane-id p)))) %panes))
+    (set! %recent (List filter (fn (_ x) (not (in? x))) %recent))
+    (%close-window! i)
+    (pair w ps)))
+
+; MOVED, (WINDOW . PANES), put in the session entered as window I, its
+; layout fitted to this session's size, shown when SHOW or when the
+; session has no other.
+(def %put-window!
+  (fn (_ moved i show)
+    (def old (first moved))
+    (def w (pair i (pair (layout-fit (List ref 1 old) %cols (%pane-rows)) (rest (rest old)))))
+    (def shown (if show #t (null? %windows)))
+    (set! %done #f)
+    (when (if shown (not (null? %windows)) #f) (do (%save-window!) (set! %last (pair %window %last))))
+    (set! %panes (List append %panes (rest moved)))
+    (set! %recent (List append %recent (List map %pane-id (rest moved))))
+    (set! %windows
+      ((fn (self ws) (match ((null? ws) (list w)) ((< i (first (first ws))) (pair w ws)) (#t (pair (first ws) (self (rest ws))))))
+       %windows))
+    (if shown (%show-window! w) (do (%place! w) (%draw-status) (set! %touched #t)))
+    (%hook! "window-linked" (%window-hook w))))
+
+; The windows of the session entered numbered from 0 in their order, the
+; shown one and the last ones kept: move-window -r.
+(def %renumber!
+  (fn (_)
+    (%save-window!)
+    (def olds (List map first %windows))
+    (def new-of (fn (_ i) ((fn (self xs k) (if (= (first xs) i) k (self (rest xs) (+ k 1)))) olds 0)))
+    (set! %windows ((fn (self ws k) (if (null? ws) () (pair (pair k (rest (first ws))) (self (rest ws) (+ k 1))))) %windows 0))
+    (set! %last (List map new-of %last))
+    (set! %window (new-of %window))
+    (%draw-status)
+    (set! %touched #t)))
+
+; The windows of the session entered from number K up to the first gap
+; moved up one: move-window -a's room after the window it names.
+(def %shuffle-up!
+  (fn (_ k)
+    (def top ((fn (self i) (if (null? (%window-at i)) i (self (+ i 1)))) k))
+    (%save-window!)
+    (def up (fn (_ i) (if (if (<= k i) (< i top) #f) (+ i 1) i)))
+    (set! %windows (List map (fn (_ w) (pair (up (first w)) (rest w))) %windows))
+    (set! %last (List map up %last))
+    (set! %window (up %window))))
+
+; break-pane, as tmux runs it: pane SRC made a window of its own at DST,
+; SESSION:INDEX in SRC's session when nil, the lowest free number when
+; it gives none, named NAME, else as its program is, and shown when SHOW;
+; a pane alone in its window takes the window with it.  Answers nil, or
+; tmux's message.
+(def %break-pane!
+  (fn (_ src dst name show)
+    (def from (%find (lit pane) src %current))
+    (if (str? from) from
+      ((fn (_ to)
+         (match
+           ((str? to) to)
+           ((not (null? (rest to))) (if (null? (%window-at (rest to))) (%broken! from (first to) (rest to) name show) (Str8 append "index in use: " (%num (rest to)))))
+           (#t (%broken! from (first to) (%free-index) name show))))
+       (%find-index dst (first from))))))
+(def %broken!
+  (fn (_ from s i name show)
+    (%enter! (first from))
+    (%save-window!)
+    (def wi (List ref 1 from))
+    (def id (List ref 2 from))
+    (def alone (null? (rest (layout-panes (List ref 1 (%window-at wi))))))
+    (def was (if alone (= wi %window) #f))
+    (def moved
+      (if alone (%take-window! wi)
+        ((fn (_ p)
+           (set! %window-ids (+ %window-ids 1))
+           (pair (list wi (layout-new id %cols (%pane-rows)) id "x-tmux" #t 0 #f #f (list id) -1 (- %window-ids 1)) (list p)))
+         (%take-pane! id))))
+    (def named (if (null? name) moved (pair (%set-nth (%set-nth (first moved) 3 name) 4 #f) (rest moved))))
+    (%enter! s)
+    (%put-window! named i (if show #t (if was (eq? s (first from)) #f)))
+    ()))
+(def %set-nth (fn (self xs k v) (if (= k 0) (pair v (rest xs)) (pair (first xs) (self (rest xs) (- k 1) v)))))
+
+; join-pane and move-pane, as tmux runs them: pane SRC taken out of its
+; window and split from DST, DIRECTION h or v, made the active pane and
+; its window shown when SHOW.  Answers nil, or tmux's message.
+(def %join-pane!
+  (fn (_ src dst direction show)
+    (def from (%find (lit pane) src %current))
+    (def to (if (str? from) () (%find (lit pane) dst %current)))
+    (match
+      ((str? from) from)
+      ((str? to) to)
+      ((= (List ref 2 from) (List ref 2 to)) "source and target panes must be different")
+      ((null? (layout-split (List ref 1 (%window-at (List ref 1 to))) (List ref 2 to) direction -1)) "create pane failed: pane too small")
+      (#t
+        (do (%enter! (first from))
+            (def p (%take-pane! (List ref 2 from)))
+            (%enter! (first to))
+            (def join!
+              (fn (_)
+                (%unzoom!)
+                (def at (List ref 2 to))
+                (def id (%pane-id p))
+                (set! %panes (List append %panes (list p)))
+                (set! %tree (layout-split %tree at direction id))
+                (%window-set! %window 8
+                  ((fn (self xs) (if (null? xs) (list id) (if (= (first xs) at) (pair at (pair id (rest xs))) (pair (first xs) (self (rest xs))))))
+                   (%order)))
+                (if show (%activate! id) (set! %recent (List append %recent (list id))))
+                (%redraw!)))
+            (if show (do (%select! (List ref 1 to)) (join!)) (%in-window! (List ref 1 to) join!))
+            ())))))
+
+; swap-window, as tmux runs it: windows SRC and DST, the current one when
+; nil, each put at the other's number; the session's current number kept,
+; or with KEEP, the current window followed to its new one.
+(def %swap-window!
+  (fn (_ src dst keep)
+    (def a (%find (lit window) src %current))
+    (def b (if (str? a) () (%find (lit window) dst %current)))
+    (match
+      ((str? a) a)
+      ((str? b) b)
+      ((if (eq? (first a) (first b)) (= (List ref 1 a) (List ref 1 b)) #f) ())
+      (#t
+        (do (def ia (List ref 1 a))
+            (def ib (List ref 1 b))
+            (def same (eq? (first a) (first b)))
+            (%enter! (first a)) (def ca %window)
+            (%enter! (first b)) (def cb %window)
+            (%enter! (first a)) (def wa (%take-window! ia))
+            (%enter! (first b)) (def wb (%take-window! ib))
+            (%put-window! wa ib #f)
+            (%enter! (first a))
+            (%put-window! wb ia #f)
+            (%show-window! (%window-at (if (if keep same #f) (match ((= ca ia) ib) ((= ca ib) ia) (#t ca)) ca)))
+            (unless same (do (%enter! (first b)) (%show-window! (%window-at cb))))
+            ())))))
+
+; move-window, as tmux runs it: window SRC, the current one when nil, put
+; at DST, SESSION:INDEX, the lowest free number when it gives none; with
+; AFTER the number after it, the windows from there moved up; with KILL
+; the window there killed first; shown unless QUIET.  Answers nil, or
+; tmux's message.
+(def %move-window!
+  (fn (_ src dst after kill quiet)
+    (def from (%find (lit window) src %current))
+    (def to (if (str? from) () (%find-index dst %current)))
+    (match
+      ((str? from) from)
+      ((str? to) to)
+      (#t
+        (do (%enter! (first to))
+            (def k (match ((null? (rest to)) (%free-index)) (after (+ (rest to) 1)) (#t (rest to))))
+            (def same (if (eq? (first to) (first from)) (= k (List ref 1 from)) #f))
+            (def held (if same #f (not (null? (%window-at k)))))
+            (match
+              ((if same (not after) #f) (Str8 append "same index: " (%num k)))
+              ((if held (not (if kill #t after)) #f) (Str8 append "index in use: " (%num k)))
+              (#t
+                (do (%enter! (first from))
+                    (def i (List ref 1 from))
+                    (def was (if quiet (if (eq? (first to) (first from)) (= %window i) #f) #f))
+                    ; tmux puts the window in before it takes it out, so the
+                    ; shown one goes to the last window, else the one before
+                    ; it, wrapping to the highest, which may be this one
+                    (def instead
+                      (if (not was) ()
+                        ((fn (_ last)
+                           (if (not (null? last)) (first last)
+                             ((fn (_ ns) ((fn (_ lower) (List fold (fn (_ m x) (if (< m x) x m)) -1 (if (null? lower) ns lower)))
+                                          (List filter (fn (_ x) (< x i)) ns)))
+                              (pair k (List filter (fn (_ x) (not (= x i))) (List map first %windows))))))
+                         (List filter (fn (_ x) (not (= x i))) %last))))
+                    (def moved (%take-window! i))
+                    (%enter! (first to))
+                    (when held
+                      (if after (%shuffle-up! k)
+                        (List for-each %remove! (layout-panes (List ref 1 (%window-at k))))))
+                    (%put-window! moved k (not quiet))
+                    (unless (null? instead) (%show-window! (%window-at instead)))
+                    ()))))))))
 
 
 ; The window after the shown one, or before it when BACK, wrapping; nil
@@ -1342,6 +1549,7 @@
     (def args (List ref 2 command))
     (def on? (fn (_ letter) (not (null? (command-flag flags letter)))))
     (def target (fn (_) ((fn (_ t) (if (eq? t #t) () t)) (command-flag flags "t"))))
+    (def source (fn (_) ((fn (_ t) (if (eq? t #t) () t)) (command-flag flags "s"))))
     (def is? (fn (_ n) (str=? name n)))
     (def table (fn (_) (if (on? "n") "root" ((fn (_ t) (if (null? t) "prefix" t)) (command-flag flags "T")))))
     ; the target found, its session entered, and THEN run on it: answers
@@ -1635,6 +1843,12 @@
                (#t (done (%resize! (%direction flags) n)))))
            (if (null? args) 1 (%count (first args))))))
       ((is? "swap-pane") (done (%swap! (on? "D"))))
+      ((is? "break-pane") (%break-pane! (source) (target) (if (on? "n") (command-flag flags "n") ()) (not (on? "d"))))
+      ((if (is? "join-pane") #t (is? "move-pane")) (%join-pane! (source) (target) (if (on? "h") (lit h) (lit v)) (not (on? "d"))))
+      ((is? "swap-window") (%swap-window! (source) (target) (on? "d")))
+      ((is? "move-window")
+        (if (on? "r") (session! (fn (_) (%renumber!)))
+          (%move-window! (source) (target) (on? "a") (on? "k") (on? "d"))))
       ((is? "rotate-window") (done (%rotate! (on? "D"))))
       ((is? "select-layout")
         (in-window!
