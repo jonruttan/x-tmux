@@ -88,7 +88,7 @@
 (import tmux/tree tree-enter tree-build tree-key tree-up tree-down tree-resize tree-current tree-tagged tree-screen)
 
 (import x/core/doors str-make str->ptr ptr->str ptr->int int->ptr ptr-ref ptr-set! ptr-ref-word ptr-set-word! ptr-call str-byte-len
-  int= ffi-dlopen ffi-dlsym)
+  str-byte-sub int= ffi-dlopen ffi-dlsym)
 (import tmux/num tmux-num tmux-int)
 (def %num tmux-num)
 (def %to-int (fn (_ s) (tmux-int s 10)))
@@ -255,7 +255,7 @@
     (%stash!)
     (List append (list %listen) (List map proto-fd %conns)
       (List fold (fn (_ acc s) (List append acc (List map %pane-fd (List ref 3 (first s))))) () %sessions)
-      (%pipe-fds))))
+      (%pipe-fds) (%job-fds))))
 
 ; SHELL, or /bin/sh, in CWD on a new pseudo-terminal of COLS x ROWS with
 ; TERM screen, and TMUX and TMUX_PANE as tmux sets them for pane ID: the
@@ -813,7 +813,7 @@
 
 ; COMMANDS run in turn, a command that fails stopping the ones after it,
 ; its message said.
-(def %run-all! (fn (_ commands) (%run-for! () %current commands)))
+(def %run-all! (fn (_ commands) (%run-for! () %current commands ())))
 
 ; TEXT's digits as a number, or nil when it is empty or holds another
 ; character; with SIGNED, a leading - too.
@@ -1235,22 +1235,21 @@
   (fn (_ path)
     (if (%prefix? "~/" path) (Str8 append ((fn (_ h) (if (null? h) "" h)) (Sys getenv "HOME")) (%less "~" path)) path)))
 
-; The file at PATH read and its commands run, as source-file runs them:
-; (KIND . MESSAGES), KIND missing for a file that is not there, parse for
-; one that does not read, which runs none of it, or run for what its
-; commands said, each (LINE . MESSAGE).
+; The file at PATH read, as source-file reads it: (missing MESSAGE) for a
+; file that is not there, (parse (LINE . MESSAGE)) for one that does not
+; read, which runs none of it, or (read COMMANDS), its commands to run,
+; each after a function that keeps (SHOWN . LINE) in AT, a Vector of one,
+; for what goes wrong in it.
 (def %source
-  (fn (_ path)
+  (fn (_ path shown at)
     (def text (guard (e ()) (File read-all path)))
     (if (null? text) (list (lit missing) (Str8 append "no such file or directory: " path))
       ((fn (_ parsed)
          (if (not (first parsed)) (list (lit parse) (pair (List ref 1 parsed) (List ref 2 parsed)))
-           (pair (lit run)
-             (List fold
-               (fn (_ acc c)
-                 ((fn (_ wrong) (if (null? wrong) acc (List append acc (list (pair (first c) wrong)))))
-                  (%run! (rest c))))
-               () (List ref 1 parsed)))))
+           (list (lit read)
+             (List reverse
+               (List fold (fn (_ acc c) (pair (rest c) (pair (fn (_) (Vector set! 0 (pair shown (first c)) at) ()) acc)))
+                 () (List ref 1 parsed))))))
        (command-read text)))))
 
 ; What a file's commands said, as tmux shows them after its path: one a
@@ -1263,23 +1262,52 @@
 (def %config-errors ())
 
 ; FILES, each (PATH . QUIET), read and run as the server starts, as tmux
-; reads its configuration: a quiet one that is not there is passed over.
+; reads its configuration: a quiet one that is not there is passed over,
+; and what goes wrong kept for each line, the commands after it run.
 (def %configure!
   (fn (_ files)
-    (List for-each
-      (fn (_ f)
-        ((fn (_ r)
-           (match
-             ((eq? (first r) (lit missing)) (unless (rest f) (set! %config-errors (List append %config-errors (rest r)))))
-             (#t (set! %config-errors (List append %config-errors (%where (first f) (rest r)))))))
-         (%source (%home (first f)))))
-      files)))
+    (def at (Vector make 1 ()))
+    (def keep!
+      (fn (_ lines) (set! %config-errors (List append %config-errors lines))))
+    (%run-for! () ()
+      (List fold
+        (fn (_ acc f)
+          ((fn (_ r)
+             (match
+               ((eq? (first r) (lit missing)) (do (unless (rest f) (keep! (rest r))) acc))
+               ((eq? (first r) (lit parse)) (do (keep! (%where (first f) (rest r))) acc))
+               (#t (List append acc (List ref 1 r)))))
+           (%source (%home (first f)) (first f) at)))
+        () files)
+      (fn (_ wrong)
+        (when (str? wrong)
+          (keep! (%where (first (Vector ref 0 at)) (list (pair (rest (Vector ref 0 at)) wrong)))))))))
+
+; COMMANDS, files', run for source-file: (job START), its run parked
+; until they have, then going on with WRONG, else the last of their
+; messages, as tmux's source-file answers.
+(def %sourced
+  (fn (_ commands wrong)
+    (def last (Vector make 1 ()))
+    (list (lit job)
+      (fn (_ run)
+        (%run-for! (first run) %current commands
+          (fn (_ w)
+            (if (str? w) (Vector set! 0 w last)
+              (set! %due
+                (List append %due
+                  (list (list (first run) (List ref 1 run)
+                          (pair (fn (_) (if (null? wrong) (Vector ref 0 last) wrong)) (List ref 2 run))
+                          (List ref 3 run))))))))
+        ()))))
 
 ; LINES shown over the active pane in a view of them, as tmux shows a
 ; file's errors: copy mode on a screen holding them.
-(def %show-lines!
-  (fn (_ lines)
-    (def p (%pane %active))
+(def %show-lines! (fn (_ lines) (%show-lines-in! %active lines)))
+; LINES shown so over pane ID.
+(def %show-lines-in!
+  (fn (_ id lines)
+    (def p (%pane id))
     (def rect (%pane-rect p))
     (def screen (vt-origin! (vt-make (List ref 2 rect) (List ref 3 rect)) (first rect) (List ref 1 rect)))
     (def text (Str8 join "\r\n" lines))
@@ -1338,28 +1366,49 @@
           ((null? args) "command unbind-key: missing key")
           (#t ((fn (_ key) (if (null? key) (Str8 append "unknown key: " (first args)) (done (%bind! (table) key #f ()))))
                (key-name (first args))))))
-      ((is? "set-option")
+      ((if (is? "set-option") #t (is? "set-window-option"))
         ((fn (_ wrong) (if (if (on? "q") (%prefix? "invalid option" (if (null? wrong) "" wrong)) #f) () wrong))
          (if (on? "u")
            ((fn (_ s) (if (null? s) (Str8 append "invalid option: " (first args)) (%set-option! (first args) (List ref 2 s))))
             (List find (fn (_ s) (str=? (first s) (first args))) %option-specs))
            (%set-option! (first args) (if (null? (rest args)) () (first (rest args)))))))
       ((is? "source-file")
-        ((fn (self paths)
-           (if (null? paths) ()
+        ; the files read until one is not there or does not read, and
+        ; those read before it run
+        ((fn (self paths acc)
+           (def go (fn (_ wrong) (if (null? acc) wrong (%sourced acc wrong))))
+           (if (null? paths) (go ())
              ((fn (_ r)
                 (match
-                  ((eq? (first r) (lit missing)) (if (on? "q") (self (rest paths)) (List ref 1 r)))
+                  ((eq? (first r) (lit missing)) (if (on? "q") (self (rest paths) acc) (go (List ref 1 r))))
                   ((eq? (first r) (lit parse))
                     ((fn (_ lines)
                        (if (null? %current) (set! %config-errors (List append %config-errors lines)) (%show-lines! lines))
-                       ())
+                       (go ()))
                      (%where (%home (first paths)) (rest r))))
-                  ((null? (rest r)) (self (rest paths)))
-                  (#t (rest (List ref (- (List length (rest r)) 1) (rest r))))))
-              (%source (%home (first paths))))))
-         args))
+                  (#t (self (rest paths) (List append acc (List ref 1 r))))))
+              (%source (%home (first paths)) (%home (first paths)) (Vector make 1 ())))))
+         args ()))
       ((is? "wait-for") (%wait-for (first args) (on? "S") (on? "L") (on? "U")))
+      ((if (is? "run-shell") #t (is? "if-shell"))
+        ; the target pane, or with no session and none given none: a file
+        ; read as the server starts runs these with none
+        ((fn (_ r)
+           (if (str? r) r
+             ((fn (_ wi id)
+                (def expand (fn (_ text) (if (null? wi) (format-expand text (%look () ())) (%expand text wi id #f))))
+                (def dir
+                  ((fn (_ given) (match ((not (null? given)) (expand given)) (%asked (%of %asker %cwds)) ((null? %current) ()) (#t %cwd)))
+                   ((fn (_ d) (if (eq? d #t) () d)) (command-flag flags "c"))))
+                (if (is? "if-shell")
+                  (%if-shell (expand (first args)) (first (rest args)) (if (null? (rest (rest args))) () (List ref 2 args))
+                    (on? "F") (on? "b") dir)
+                  (match
+                    ((null? args) ())
+                    ((on? "C") (%commands-of (expand (first args))))
+                    (#t (%run-shell (expand (first args)) (on? "b") (on? "E") dir (if (null? (target)) () id))))))
+              (List ref 1 r) (List ref 2 r))))
+         (if (if (null? (target)) (null? %current) #f) (list () () ()) (%find (lit pane) (target) %current))))
       ((is? "list-buffers")
         ((fn (_ order)
            (if (if (null? order) (on? "O") #f) "invalid sort order"
@@ -1761,7 +1810,7 @@
       ((not (null? %message))
         (do (set! %overlaid (not (%status?)))
             (bottom (Str8 append (%esc (Str8 append "[" say "m")) (%fit %message)))))
-      ((%status?) (bottom (%emit (%status-cells))))
+      ((%status?) (do (set! %drawing #t) ((fn (_ cells) (set! %drawing #f) (bottom (%emit cells))) (%status-cells))))
       (%overlaid (do (set! %overlaid #f) (List for-each (fn (_ id) (%touch-pane! (%pane id))) (%shown)))))))
 
 ; The question as it shows on WIDTH columns: its label, and its text from
@@ -1852,6 +1901,7 @@
          (List find (fn (_ s) (str=? (first s) name)) %option-specs))))
     (fn (_ name)
       (match
+        ((if (< 0 (str-byte-len name)) (= (ptr-ref (str->ptr name) 0 1) 40) #f) (%format-job (str-byte-sub name 1 (- (str-byte-len name) 1))))
         ((if (null? w) (not (server? name)) #f) (option name))
         ((str=? name "session_name") %name)
         ((str=? name "session_windows") (%num (List length %windows)))
@@ -2483,6 +2533,157 @@
 ; Whether a pane's program has ended: waitpid with WNOHANG.
 (def %gone? (fn (_ pid) (not (= 0 (%int (ptr-call %c-waitpid pid 0 1))))))
 
+; COMMAND run by /bin/sh in DIR, the server's when nil, with IN, OUT and
+; ERR its standard input, output and error, /dev/null for each nil, and
+; every descriptor of CLOSE above 2 closed in it, and TMUX set as tmux
+; sets it for a job: the socket, the server's pid and the session's id,
+; -1 without one, and no TMUX_PANE.  Answers its pid, or -1.
+(def %sh!
+  (fn (_ command dir in out err close)
+    (def tmux (Str8 append %socket-path "," (%num (Sys getpid)) "," (if (null? %current) "-1" (%num %sid))))
+    (def pid (Sys fork))
+    (when (= pid 0)
+      (do (guard (e (Sys exit 125))
+            (do (Sys setenv "TMUX" tmux)
+                (Sys unsetenv "TMUX_PANE")
+                (def null (File open "/dev/null" (lit rdwr)))
+                (Sys dup2 (if (null? in) null in) 0)
+                (Sys dup2 (if (null? out) null out) 1)
+                (Sys dup2 (if (null? err) null err) 2)
+                (List for-each (fn (_ fd) (when (< 2 fd) (Sys close fd))) (pair null close))
+                (unless (null? dir) (guard (e ()) (Sys chdir dir)))
+                (Sys exec "/bin/sh" (list "-c" command))))
+          (Sys exit 127)))
+    pid))
+
+; How process PID ended, waitpid with WNOHANG: nil while it runs, else
+; (SIGNALLED . N), N its exit status or the signal that ended it.
+(def %wstatus ())
+(def %ended
+  (fn (_ pid)
+    (def r (%int (ptr-call %c-waitpid pid (str->ptr %wstatus) 1)))
+    (match
+      ((= r 0) ())
+      ((< r 0) (pair #f 0))
+      (#t ((fn (_ raw) (if (= (% raw 128) 0) (pair #f (/ (% raw 65536) 256)) (pair #t (% raw 128))))
+           (ptr-ref (str->ptr %wstatus) 0 4))))))
+
+; --- jobs: the shell commands of run-shell, if-shell and #() -------------
+
+; Each job a Vector: 0 its pid; 1 the read end of its standard output, -1
+; once that has ended; 2 what it has written, the latest first; 3 HEARD,
+; (fn (_ text)) told all it has written each time it writes more, or nil;
+; 4 DONE, (fn (_ text ended)) told all it wrote and how it ended, as
+; %ended answers, once it has ended and its output with it.
+(def %jobs ())
+
+(def %job-fds (fn (_) (List filter (fn (_ fd) (< -1 fd)) (List map (fn (_ j) (Vector ref 1 j)) %jobs))))
+(def %job-text (fn (_ j) (Str8 join "" (List reverse (Vector ref 2 j)))))
+
+; COMMAND started in DIR as a job, its standard error with its output when
+; ERR, else /dev/null's: answers nil, or what went wrong.
+(def %job!
+  (fn (_ command dir err heard done)
+    (def ends (Sys pipe))
+    (def pid (%sh! command dir () (rest ends) (if err (rest ends) ()) (List append (%inherited) (list (first ends) (rest ends)))))
+    (Sys close (rest ends))
+    (if (< pid 0) (do (Sys close (first ends)) "fork failed")
+      (do (Sys nonblock! (first ends))
+          (def j (Vector make 5 ()))
+          (Vector set! 0 pid j)
+          (Vector set! 1 (first ends) j)
+          (Vector set! 3 heard j)
+          (Vector set! 4 done j)
+          (set! %jobs (pair j %jobs))
+          ()))))
+
+; What each job wrote, READY says, kept and HEARD told; a job whose output
+; has ended and that has ended taken off and DONE told.  Answers whether
+; any job wrote or ended.
+(def %jobs-heard!
+  (fn (_ ready)
+    (def news #f)
+    (List for-each
+      (fn (_ j)
+        (def fd (Vector ref 1 j))
+        (when (if (< -1 fd) (%ready-for? ready fd (lit in)) #f)
+          ((fn (_ got)
+             (if (< 0 got)
+               (do (Vector set! 2 (pair (str-byte-sub %buf 0 got) (Vector ref 2 j)) j)
+                   (set! news #t)
+                   (unless (null? (Vector ref 3 j)) ((Vector ref 3 j) (%job-text j))))
+               (unless (if (< got 0) (= (Err errno-of got) 35) #f)
+                 (do (File close fd) (Vector set! 1 -1 j)))))
+           (%int (ptr-call %c-read fd (str->ptr %buf) 4096)))))
+      %jobs)
+    (List for-each
+      (fn (_ j)
+        (when (< (Vector ref 1 j) 0)
+          ((fn (_ ended)
+             (unless (null? ended)
+               (do (set! %jobs (List filter (fn (_ x) (not (same? x j))) %jobs))
+                   (set! news #t)
+                   ((Vector ref 4 j) (%job-text j) ended))))
+           (%ended (Vector ref 0 j)))))
+      %jobs)
+    news))
+
+; Whether a job's output has ended and it has not: the poll kept short
+; until it has.
+(def %job-ending? (fn (_) (not (null? (List find (fn (_ j) (< (Vector ref 1 j) 0)) %jobs)))))
+
+; TEXT's lines, the last one's newline or none.
+(def %lines
+  (fn (_ text)
+    ((fn (_ xs) (List reverse (if (if (null? xs) #f (= (str-byte-len (first xs)) 0)) (rest xs) xs)))
+     (if (= (str-byte-len text) 0) () (List reverse (Str8 split "\n" text))))))
+
+; --- #(COMMAND) ---------------------------------------------------------------
+
+; Each command a format has run: a Vector of 0 its text, 1 the last line
+; it wrote, 2 when it last started and 4 when a format last asked for it,
+; in seconds since the epoch, and 3 whether it runs.  As tmux keeps them,
+; for the server, not a client's.
+(def %format-jobs ())
+(def %format-heard #f)  ; whether one has written a line since the status lines were drawn
+(def %drawing #f)       ; whether a status line is being drawn, not a shell's command expanded
+(def %format-news! (fn (_) (if %format-heard (do (set! %format-heard #f) #t) #f)))
+
+; The last whole line TEXT holds, or nil when it has none.
+(def %whole-line
+  (fn (_ text) ((fn (_ xs) (if (null? (rest xs)) () (first (rest xs)))) (List reverse (Str8 split "\n" text)))))
+
+; #(COMMAND), as tmux expands it: the last line COMMAND has written, empty
+; until it has written one.  It starts the first time it is asked for,
+; and again when asked for in a later second once it has ended; from the
+; shell, whose command has gone before it could write, it is not run.  A
+; command not asked for in tmux's hour is forgotten.
+(def %format-job
+  (fn (_ command)
+    (def now (Sys now))
+    (def fj (List find (fn (_ x) (str=? (Vector ref 0 x) command)) %format-jobs))
+    (def start!
+      (fn (_ x)
+        (Vector set! 2 now x)
+        (when (null? (%job! command (if (null? %current) () %cwd) #f
+                       (fn (_ text) ((fn (_ line) (unless (null? line) (do (Vector set! 1 line x) (set! %format-heard #t)))) (%whole-line text)))
+                       (fn (_ text ended)
+                         (Vector set! 3 #f x)
+                         (Vector set! 1 ((fn (_ xs) (if (null? xs) "" (List last xs))) (%lines text)) x)
+                         (set! %format-heard #t))))
+          (Vector set! 3 #t x))))
+    (match
+      ((if %asked (not %drawing) #f) "")
+      ((null? fj)
+        (do (set! %format-jobs
+              (pair ((fn (_ x) (Vector set! 0 command x) (Vector set! 1 "" x) (Vector set! 4 now x) (start! x) x) (Vector make 5 #f))
+                (List filter (fn (_ x) (if (Vector ref 3 x) #t (< (- now (Vector ref 4 x)) 3600))) %format-jobs)))
+            ""))
+      (#t
+        (do (Vector set! 4 now fj)
+            (unless (if (Vector ref 3 fj) #t (= (Vector ref 2 fj) now)) (start! fj))
+            (Vector ref 1 fj))))))
+
 ; --- pipe-pane's pipes -----------------------------------------------------
 
 ; Each pane's pipe: (ID PID WRITE READ), WRITE taking the pane's output to
@@ -2517,18 +2718,8 @@
     (def down (if out (Sys pipe) ()))
     (def up (if in (Sys pipe) ()))
     (def ends (List append (if out (list (first down) (rest down)) ()) (if in (list (first up) (rest up)) ())))
-    (def keep (%inherited))
-    (def pid (Sys fork))
+    (def pid (%sh! command () (if out (first down) ()) (if in (rest up) ()) () (List append (%inherited) ends)))
     (match
-      ((= pid 0)
-        (do (guard (e (Sys exit 125))
-              (do (def null (File open "/dev/null" (lit rdwr)))
-                  (Sys dup2 (if out (first down) null) 0)
-                  (Sys dup2 (if in (rest up) null) 1)
-                  (Sys dup2 null 2)
-                  (List for-each (fn (_ fd) (when (< 2 fd) (Sys close fd))) (List append keep ends (list null)))
-                  (Sys exec "/bin/sh" (list "-c" command))))
-            (Sys exit 127)))
       ((< pid 0) (do (List for-each (fn (_ fd) (Sys close fd)) ends) "fork failed"))
       (#t
         (do (when out (do (Sys close (first down)) (Sys nonblock! (rest down))))
@@ -2598,6 +2789,7 @@
 ; Whether the command running came from the shell, and the lines it has
 ; for the shell's standard output, the latest first.
 (def %asked #f)
+(def %asker ())   ; the client the command running came from, or nil
 (def %said ())
 (def %said! (fn (_ line) (set! %said (pair line %said))))
 
@@ -2778,46 +2970,72 @@
             "]}"))))
     (Str8 append "{\"V\":2,\"L\":" (cell tree 0 0) "}")))
 
-; A command line from the shell: TMUX, TMUX_PANE and the command's words,
-; split at ASCII's unit separator, as tmux/client sends them.  Run in the
-; session tmux would find for it, its lines written for the shell's
-; output, and the client sent away with tmux's status and message.
+; A command line from the shell: TMUX, TMUX_PANE, the shell's directory
+; and the command's words, split at ASCII's unit separator, as
+; tmux/client sends them.  Run in the session tmux would find for it, its
+; lines written for the shell's output, and the client sent away with
+; tmux's status and message.  Before the first session is made, as when
+; a command a file runs calls back, it runs in none, as the file's do.
 (def %shell-command!
   (fn (_ c text)
     (def fields (Str8 split (%byte 31) text))
-    (def parsed (command-words (rest (rest fields))))
+    (def parsed (command-words (rest (rest (rest fields)))))
     (def base (%best (first fields) (List ref 1 fields)))
+    (set! %cwds (pair (pair c (List ref 2 fields)) %cwds))
     (match
       ((not (first parsed)) (%leave! c 1 (List ref 1 parsed)))
+      ((null? %sessions) (%run-for! c () (List ref 1 parsed) ()))
       ((null? base) (%leave! c 1 "no current session"))
-      (#t (%run-for! c base (List ref 1 parsed))))))
+      (#t (%run-for! c base (List ref 1 parsed) ())))))
+
+; The directory each shell's command came from, (CLIENT . DIRECTORY), and
+; the status a run-shell has given one to leave with, (CLIENT . STATUS).
+(def %cwds ())
+(def %statuses ())
+(def %of (fn (_ c xs) ((fn (_ x) (if (null? x) () (rest x))) (List find (fn (_ x) (eq? (first x) c)) xs))))
+(def %without (fn (_ c xs) (List filter (fn (_ x) (not (eq? (first x) c))) xs)))
 
 ; COMMANDS run for the client C, or for a key, the prompt or a file when C
 ; is nil, each in the session BASE: what each prints written for C, and C
 ; sent away with tmux's status and the first command's message that went
-; wrong, or for nil, that message on the status line.  A command that
-; waits on a channel (wait-for) parks C and the commands after it.
+; wrong, or for nil, that message on the status line.  With KEEP, (fn (_
+; wrong)), a file's commands run: each message KEEP's and the run going
+; on, and KEEP told #t at the end in the place of C.  A command that waits
+; on a channel (wait-for) parks the run, (C BASE COMMANDS KEEP) with the
+; commands after it; one that runs a shell command (run-shell, if-shell,
+; source-file's commands) parks it on its job, to go on once that ends.
+; A command may be a function, run in its place: a job's ending, or a
+; file's line.  Without a session that is still there, none is entered.
 (def %run-for!
-  (fn (self c base commands)
+  (fn (self c base commands keep)
     (def live (if (null? base) #f (not (null? (List find (fn (_ s) (eq? s base)) %sessions)))))
-    (when live (%enter! base))
+    (if live (%enter! base) (do (%stash!) (set! %current ())))
     (set! %asked (not (null? c)))
+    (set! %asker c)
     (match
-      ((if (null? commands) #t (if (null? c) %done #f)) (%finish! c ()))
+      ((if (null? commands) #t (if (null? c) (if (null? %current) #f %done) #f)) (if (null? keep) (%finish! c ()) (do (set! %asked #f) (keep #t))))
       (#t
         ((fn (_ w)
            (match
-             ((null? w) (self c base (rest commands)))
-             ((str? w) (%finish! c w))
-             (#t (%park! (List ref 1 w) (List ref 2 w) (list c base (rest commands))))))
-         (%run! (first commands)))))))
+             ((null? w) (self c base (rest commands) keep))
+             ((str? w) (if (null? keep) (%finish! c w) (do (keep w) (self c base (rest commands) keep))))
+             ((eq? (first w) (lit then)) (self c base (List append (List ref 1 w) (rest commands)) keep))
+             ((eq? (first w) (lit job))
+               (do (unless (null? c) (%tell! c))
+                   (set! %asked #f)
+                   ((fn (_ wrong) (unless (null? wrong) (if (null? keep) (%finish! c wrong) (do (keep wrong) (self c base (rest commands) keep)))))
+                    ((List ref 1 w) (list c base (rest commands) keep)))))
+             (#t (%park! (List ref 1 w) (List ref 2 w) (list c base (rest commands) keep)))))
+         ((fn (_ command) (if (procedure? command) (command) (%run! command))) (first commands)))))))
 (def %finish!
   (fn (_ c wrong)
     (set! %asked #f)
+    (set! %asker ())
     (if (null? c)
-      (unless (null? wrong) (%say! wrong))
+      (unless (if (null? wrong) #t (null? %current)) (%say! wrong))
       (do (%tell! c)
-          (when (%live? c) (%leave! c (if (null? wrong) 0 1) (if (null? wrong) "" wrong)))
+          (when (%live? c)
+            (%leave! c (if (null? wrong) ((fn (_ n) (if (null? n) 0 n)) (%of c %statuses)) 1) (if (null? wrong) "" wrong)))
           (unless (null? %current) (%settle!))))))
 ; What the commands run for C have printed, sent to it.
 (def %tell!
@@ -2828,7 +3046,7 @@
 
 ; --- wait-for's channels ----------------------------------------------------
 
-; A run parked is (CLIENT BASE COMMANDS), as %run-for! takes it.
+; A run parked is (CLIENT BASE COMMANDS KEEP), as %run-for! takes it.
 (def %woken ())    ; the channels signalled while none waited
 (def %waiting ())  ; the runs waiting on a channel, each (CHANNEL . RUN)
 (def %locks ())    ; the channels locked, each (CHANNEL . RUNS), the runs waiting to lock it in turn
@@ -2874,6 +3092,59 @@
         (do (set! %woken (List filter (fn (_ x) (not (str=? x channel))) %woken)) ()))
       (#t (list (lit wait) channel #f)))))
 
+; --- run-shell and if-shell ---------------------------------------------
+
+; TEXT read as commands, to run in the place of the command that gave it:
+; (then COMMANDS), or the message of what does not read.
+(def %commands-of
+  (fn (_ text)
+    ((fn (_ parsed) (if (first parsed) (list (lit then) (List ref 1 parsed)) (List ref 1 parsed)))
+     (command-parse text))))
+
+; COMMAND run as a job in DIR, its standard error with its output when
+; ERR, for a command that answers what FINISH, (fn (_ text ended)),
+; answers once it has ended.  In a run, (job START) parks the run on it;
+; with BACKGROUND the run goes on, and FINISH runs on its own once the job
+; ends, in the session entered now.
+(def %job-for
+  (fn (_ command dir err background finish)
+    (def base %current)
+    (def due! (fn (_ run text ended) (set! %due (List append %due (list (list (first run) (List ref 1 run) (pair (fn (_) (finish text ended)) (List ref 2 run)) (List ref 3 run)))))))
+    (match
+      (background (%job! command dir err () (fn (_ text ended) (due! (list () base () ()) text ended))))
+      (#t (list (lit job) (fn (_ run) (%job! command dir err () (fn (_ text ended) (due! run text ended)))))))))
+
+; run-shell, as tmux runs it: COMMAND's output, and then its status when
+; not 0, to the shell that asked, or shown in pane ID's view, the active
+; pane's when nil, as tmux shows it; the shell's status that of COMMAND.
+(def %run-shell
+  (fn (_ command background err dir id)
+    (%job-for command dir err background
+      (fn (_ text ended)
+        (def code (if (first ended) (+ 128 (rest ended)) (rest ended)))
+        (def lines
+          (List append (%lines text)
+            (match
+              ((first ended) (list (Str8 append "'" command "' terminated by signal " (%num (rest ended)))))
+              ((= code 0) ())
+              (#t (list (Str8 append "'" command "' returned " (%num code)))))))
+        (when %asked (set! %statuses (pair (pair %asker code) (%without %asker %statuses))))
+        (match
+          ((null? lines) ())
+          ((if %asked (null? id) #f) (List for-each %said! lines))
+          ((null? %current) ())
+          (#t ((fn (_ at) (unless (null? (%pane at)) (%show-lines-in! at lines))) (if (null? id) %active id))))
+        ()))))
+
+; if-shell, as tmux runs it: the commands YES when TEST succeeds, else
+; NO's, none when there are none; with FORMAT, TEST is true when not
+; empty and not 0, and runs no command.
+(def %if-shell
+  (fn (_ test yes no format background dir)
+    (def pick (fn (_ ok) (if ok (%commands-of yes) (if (null? no) () (%commands-of no)))))
+    (if format (pick (format-true? test))
+      (%job-for test dir #f background (fn (_ text ended) (pick (if (first ended) #f (= (rest ended) 0))))))))
+
 ; The runs woken, gone on with; a client that has left is passed over.
 (def %go-on!
   (fn (self)
@@ -2882,7 +3153,7 @@
          (set! %due (rest %due))
          (when (if (null? (first run)) #t (%live? (first run)))
            (guard (e (unless (null? (first run)) (when (%live? (first run)) (%leave! (first run) 1 (Str8 append "x-tmux: " (Err text e))))))
-             (%run-for! (first run) (List ref 1 run) (List ref 2 run))))
+             (%run-for! (first run) (List ref 1 run) (List ref 2 run) (List ref 3 run))))
          (self))
        (first %due)))))
 
@@ -2934,7 +3205,9 @@
   (fn (_ c)
     (when (%live? c)
       (do (File close (proto-fd c))
-          (set! %conns (List filter (fn (_ x) (not (eq? x c))) %conns))))))
+          (set! %conns (List filter (fn (_ x) (not (eq? x c))) %conns))
+          (set! %cwds (%without c %cwds))
+          (set! %statuses (%without c %statuses))))))
 (def %live? (fn (_ c) (not (null? (List find (fn (_ x) (eq? x c)) %conns)))))
 
 ; The session C is attached to, or nil.
@@ -3091,7 +3364,8 @@
               (List map (fn (_ c) (pair (proto-fd c) (list (lit in)))) %conns)
               (List map %wants
                 (List fold (fn (_ acc s) (List append acc (List map %pane-fd (List ref 3 (first s))))) () %sessions))
-              (%pipe-polls)))
+              (%pipe-polls)
+              (List map (fn (_ fd) (pair fd (list (lit in)))) (%job-fds))))
           ; a message or the panes' numbers to take down or a name to look at
           ; keeps the poll short
           (def saying
@@ -3103,14 +3377,15 @@
                   ((< 0 (List ref 20 r)) #t)
                   (#t (not (null? (List find (fn (_ w) (List ref 6 w)) (List ref 11 r)))))))
               %sessions))
-          (def ready (Sys poll fds (if (null? saying) 1000 100)))
+          (def ready (Sys poll fds (if (if (null? saying) (not (%job-ending?)) #f) 1000 100)))
           (when (%ready? ready %listen)
             (set! %conns (List append %conns (list (proto-conn (Socket accept %listen))))))
           (List for-each (fn (_ c) (when (if (%live? c) (%ready? ready (proto-fd c)) #f) (%hear! c))) %conns)
           (%go-on!)
           (%drain! ready)
           (%pipes-heard! ready)
-          (def tick (%status-tick!))
+          (when (%jobs-heard! ready) (%go-on!))
+          (def tick (if (%status-tick!) #t (%format-news!)))
           (List for-each
             (fn (_ s)
               (when (not (null? (List find (fn (_ x) (eq? x s)) %sessions)))
@@ -3136,11 +3411,12 @@
     (%resolve!)
     (vt-jit!)
     (%defaults!)
-    (%configure! files)
     (set! %buf (str-make 4097))
+    (set! %wstatus (str-make 4))
     (set! %obuf (str-make (+ %ocap 1)))
     (set! %listen fd)
     (set! %socket-path path)
+    (%configure! files)
     (guard (e ()) (%serve))
     (List for-each (fn (_ s) (%enter! s) (%hang-up!)) %sessions)
     (guard (e ()) (File unlink path))

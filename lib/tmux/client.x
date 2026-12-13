@@ -193,7 +193,8 @@
       (%ask c type ""))))
 
 ; Any other command, its WORDS sent to the server with TMUX and
-; TMUX_PANE, which name the pane it is typed in, and read there, as tmux
+; TMUX_PANE, which name the pane it is typed in, and the directory it is
+; run in, where run-shell and if-shell run theirs, and read there, as tmux
 ; reads them once it has a server: what it writes printed, its message
 ; on standard error, and tmux's status answered.
 (def tmux-command
@@ -205,6 +206,6 @@
     (def env (fn (_ name) ((fn (_ v) (if (null? v) "" v)) (Sys getenv name))))
     (if (null? c)
       (do (%write 2 (Str8 append "no server running on " path "\n")) 1)
-      (%ask c 67 (Str8 join us (pair (env "TMUX") (pair (env "TMUX_PANE") words)))))))
+      (%ask c 67 (Str8 join us (pair (env "TMUX") (pair (env "TMUX_PANE") (pair (Sys getcwd) words))))))))
 
 (provide tmux/client tmux-new tmux-attach tmux-ask tmux-command)
