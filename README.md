@@ -316,6 +316,8 @@ x-tmux` when it runs.
     bind-key, bind [-nr] [-T TABLE] KEY COMMAND...
     unbind-key, unbind [-an] [-T TABLE] [KEY]
     set-option, set [-gqsuw] OPTION [VALUE]
+    set-hook [-agRu] HOOK[INDEX] [COMMAND]
+    set-environment, setenv [-Fghru] [-t SESSION] NAME [VALUE]
     source-file, source [-q] FILE...
 
 A key is named as tmux names it (`C-a`, `M-Left`, `^x`, `PPage`, `F5`);
@@ -372,7 +374,9 @@ window_active, window_last_flag, window_zoomed_flag, window_panes,
 window_width, window_height; pane_id, pane_index, pane_title (the host,
 as tmux gives it), pane_current_command, pane_pid, pane_width,
 pane_height, pane_active, pane_in_mode; client_width, client_height,
-client_prefix; host, host_short, pid; and an option by its name.
+client_prefix; host, host_short, pid; in a hook's commands, hook and
+hook_session, hook_session_name, hook_window, hook_window_name and
+hook_pane as tmux gives them; and an option by its name.
 status-left, status-right and display-message write strftime's `%H %M
 %S %d %e %m %y %Y %b %h %B %a %A %I %p %R %T %D %F %j` and `%%` first.
 
@@ -413,6 +417,10 @@ PATH`.  Those that serve scripts:
     run-shell, run [-bCE] [-c DIRECTORY] [-t PANE] [COMMAND]
     if-shell, if [-bF] [-t PANE] TEST COMMAND [COMMAND]
     set-window-option, setw [-gqu] NAME [VALUE]
+    set-environment, setenv [-Fghru] [-t SESSION] NAME [VALUE]
+    show-environment, showenv [-ghs] [-t SESSION] [NAME]
+    set-hook [-agpRuw] [-t TARGET] HOOK[INDEX] [COMMAND]
+    show-hooks [-gpw] [-t TARGET] [HOOK[INDEX]]
 
 A target is tmux's: `SESSION:WINDOW.PANE`, each part left out for the
 current one; `%N` a pane by its id; a session by its name or the
@@ -458,6 +466,31 @@ clients meanwhile, so a command that calls back into it runs.
 set-window-option is set-option's; there is no run-shell -d.  A
 run-shell's output replaces what a view shows, where tmux adds to it.
 
+The environment a pane's program, a run-shell's or a pipe-pane's gets is
+tmux's: the server's own as it started, set-environment -g changing it,
+with the session's over it.  A session takes tmux's update-environment
+names, DISPLAY, SSH_AUTH_SOCK and the rest, from the client that makes
+it or attaches to it, a name the client does not have marked to be
+taken away;
+x-tmux does not let update-environment be set.  -u takes a name out,
+-r marks it to be taken away, -h hides it from new processes and from
+show-environment without -h, and -F expands VALUE as a format.
+show-environment prints NAME=VALUE, or -NAME for one marked, and with
+-s as sh commands.  set-hook sets COMMAND, read as tmux reads it, for a
+hook: at INDEX, after the last with -a, else in the place of all it
+had; -u unsets it, or INDEX's, and -R runs it now.  A hook's commands
+run after the command that set it off, before those after it.
+after-NAME goes off after each command NAME that worked, and
+session-created, session-closed, session-renamed, window-linked,
+window-unlinked, window-renamed, pane-exited, client-attached and
+client-detached as tmux sets them off; tmux's other hooks may be set,
+and never go off.  show-hooks writes each command back as tmux does,
+and with -w the window and pane hooks.  Hooks are one table: -g, -w, -p
+and a target set the same, and show-hooks without -g shows them all.
+A hook's commands run in the session's current window and pane, where
+tmux runs an after-NAME's at its command's target: after new-window,
+`#{window_index}` is the shown window's, not the new one's.
+
 Each may be led by `-L NAME` or `-S PATH` for the server's socket,
 `$TMUX_TMPDIR/x-tmux-UID/NAME` (`/tmp` when `TMUX_TMPDIR` is not set,
 `default` with no `-L`), and `-f FILE` for the file a server it starts
@@ -488,7 +521,8 @@ layouts and window sizes, and the pane an arrow picks to tmux's;
 `04-copy` holds copy mode's moves to the
 positions and cursors tmux 3.8 reports for the same keys; `05-command`
 holds the command line's words, names and flags to how tmux 3.8 reads
-them, and its messages to tmux's; `06-keys` holds the keys typed and
+them, its messages to tmux's, and commands written back to how tmux 3.8
+writes them; `06-keys` holds the keys typed and
 the names bind reads to tmux 3.8's, the bytes send-keys sends to
 tmux's, and a file of commands and a shell's words to how tmux 3.8
 reads them; `07-format` holds formats to what tmux
@@ -511,8 +545,9 @@ pane exiting and
 bindings and errors, and source-file; then commands from a shell, run
 against x-tmux and against tmux on a socket of its own, their output,
 messages, status and send-keys' bytes the same, and capture-pane,
-wait-for, pipe-pane, run-shell, if-shell and setw's; a file's #() and
-run-shell calling back into the server.
+wait-for, pipe-pane, run-shell, if-shell and setw's, set-environment,
+show-environment, set-hook, show-hooks and the hooks going off; a file's
+#() and run-shell calling back into the server.
 
 ## Licence
 

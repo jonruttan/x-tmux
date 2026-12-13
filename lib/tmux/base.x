@@ -16,6 +16,7 @@
   layout-new layout-rects layout-borders layout-split layout-remove layout-panes layout-resize layout-fit
   layout-size layout-beside layout-relabel layout-names layout-arrange
   command-parse command-read command-list command-words command-find command-matches command-flag
+  command-print command-quote
   key-read key-name key-bytes format-expand format-time format-true? capture-range capture-lines)
 
 (import vt/vt vt-make vt-make-history vt-feed! vt-render! vt-out vt-cursor vt-size vt-origin! vt-touch!
@@ -28,7 +29,7 @@
 (import tmux/layout layout-new layout-rects layout-borders layout-split layout-remove layout-panes
   layout-resize layout-fit layout-size layout-beside layout-relabel layout-names layout-arrange)
 (import tmux/command command-parse command-read command-list command-words command-find command-matches
-  command-flag)
+  command-flag command-print command-quote)
 (import tmux/keys key-read key-name key-bytes)
 (import tmux/format format-expand format-time format-true?)
 (import tmux/capture capture-range capture-lines)

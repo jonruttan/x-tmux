@@ -88,12 +88,14 @@
         ("rename-window" "" "t" 1 1)
         ("resize-pane" "DLRUZ" "" 0 1) ("rotate-window" "DU" "" 0 0) ("run-shell" "bCE" "ct" 0 1) ("select-layout" "np" "t" 0 1)
         ("select-pane" "DLRUl" "t" 0 0) ("select-window" "lnp" "t" 0 0) ("send-keys" "Hl" "Nt" 0 -1)
-        ("send-prefix" "" "" 0 0) ("set-buffer" "a" "bn" 0 1) ("set-option" "gqsuw" "" 1 2) ("set-window-option" "gqu" "" 1 2)
+        ("send-prefix" "" "" 0 0) ("set-buffer" "a" "bn" 0 1) ("set-environment" "Fghru" "t" 1 2) ("set-hook" "agpRuw" "t" 1 2)
+        ("set-option" "gqsuw" "" 1 2) ("set-window-option" "gqu" "" 1 2)
+        ("show-environment" "ghs" "t" 0 1) ("show-hooks" "gpw" "t" 0 1)
         ("show-options" "gqsvw" "t" 0 1) ("source-file" "q" "" 1 -1) ("split-window" "hv" "t" 0 0)
         ("swap-pane" "DU" "" 0 0) ("unbind-key" "anq" "T" 0 1) ("wait-for" "LSU" "" 1 1))))
 
 (def %char (fn (_ s i) (Str8 sub i 1 s)))
-(import x/core/doors str-byte-len str-byte-sub)
+(import x/core/doors str-byte-len str-byte-sub str-byte-ref int/ int%)
 (import tmux/num tmux-num)
 (def %prefix? (fn (_ p s) (if (<= (str-byte-len p) (str-byte-len s)) (str=? p (str-byte-sub s 0 (str-byte-len p))) #f)))
 (def %has? (fn (_ letters c) (not (null? (List find (fn (_ x) (str=? x c)) (%letters letters))))))
@@ -303,5 +305,70 @@
   (fn (_ flags letter)
     ((fn (_ f) (if (null? f) () (rest f))) (List find (fn (_ f) (str=? (first f) letter)) flags))))
 
+; --- written back ----------------------------------------------------------
+
+; COMMANDS, (NAME FLAGS ARGS) each, written as tmux writes them back, as
+; show-hooks shows them: the whole name; the flags that take no value
+; together, in byte order; each that takes one, in that order, with its
+; value; the arguments; each word quoted as command-quote quotes it, and
+; ` ; ` between the commands.
+(def command-print (fn (_ commands) (Str8 join " ; " (List map %written commands))))
+(def %written
+  (fn (_ c)
+    (def flags
+      (List sort (fn (_ a b) (< (str-byte-ref (first a) 0) (str-byte-ref (first b) 0)))
+        ((fn (_ f) (if (if (null? f) #t (eq? f #f)) () f)) (List ref 1 c))))
+    (def bare (List filter (fn (_ f) (eq? (rest f) #t)) flags))
+    (Str8 join " "
+      (List append (list (first c))
+        (if (null? bare) () (list (Str8 append "-" (Str8 join "" (List map first bare)))))
+        (List fold (fn (_ acc f) (if (eq? (rest f) #t) acc (List append acc (list (Str8 append "-" (first f)) (command-quote (rest f))))))
+          () flags)
+        (List map command-quote (List ref 2 c))))))
+
+; WORD as tmux quotes a word it writes back: '' for none; in "..." when it
+; holds one of ` #';${}%`, a `"` or `$` in it after a backslash; else in
+; '...' when it holds a `"`; one such byte alone, or a `~` alone, after a
+; backslash instead; a backslash doubled, a tab, newline, carriage return
+; and the like as C writes them, another control byte in octal; and a `~`
+; that starts it after a backslash, but not in '...'.
+(def command-quote
+  (fn (_ word)
+    (def n (str-byte-len word))
+    (def holds? (fn (_ set) ((fn (self i) (if (= i n) #f (if (%in? (str-byte-ref word i) set) #t (self (+ i 1))))) 0)))
+    (def mark (match ((holds? " #';${}%") "\"") ((holds? "\"") "'") (#t "")))
+    (def tilde (fn (_ s) (if (< 0 (str-byte-len s)) (= (str-byte-ref s 0) 126) #f)))
+    (match
+      ((= n 0) "''")
+      ((if (= n 1) (if (str=? mark "") (str=? word "~") (not (str=? word " "))) #f) (Str8 append "\\" word))
+      (#t ((fn (_ e) (Str8 append mark (if (if (tilde e) (not (str=? mark "'")) #f) "\\" "") e mark)) (%escaped word (str=? mark "\"")))))))
+(def %in? (fn (_ b set) ((fn (self i) (if (= i (str-byte-len set)) #f (if (= (str-byte-ref set i) b) #t (self (+ i 1))))) 0)))
+
+; WORD's bytes as tmux's vis(3) writes them: a backslash doubled; tab,
+; newline, carriage return, bell, backspace, vertical tab, form feed and
+; NUL as C writes them; another byte under a space, or DEL, as a backslash
+; and three octal digits; in "..." (QUOTED) a `"` or `$` after a
+; backslash; the rest as they are.
+(def %escaped
+  (fn (_ word quoted)
+    (def n (str-byte-len word))
+    (def c-style (lit ((9 . "\\t") (10 . "\\n") (13 . "\\r") (7 . "\\a") (8 . "\\b") (11 . "\\v") (12 . "\\f") (0 . "\\0"))))
+    (def octal (fn (_ b) (Str8 append "\\" (tmux-num (int/ b 64)) (tmux-num (int% (int/ b 8) 8)) (tmux-num (int% b 8)))))
+    ((fn (self i acc)
+       (if (= i n) (Str8 join "" (List reverse acc))
+         ((fn (_ b)
+            (def c (List find (fn (_ e) (= (first e) b)) c-style))
+            (self (+ i 1)
+              (pair
+                (match
+                  ((= b 92) "\\\\")
+                  ((not (null? c)) (rest c))
+                  ((if (< b 32) #t (= b 127)) (octal b))
+                  ((if quoted (if (= b 34) #t (= b 36)) #f) (Str8 append "\\" (str-byte-sub word i 1)))
+                  (#t (str-byte-sub word i 1)))
+                acc)))
+          (str-byte-ref word i))))
+     0 ())))
+
 (provide tmux/command command-parse command-read command-list command-words command-find command-matches
-  command-flag)
+  command-flag command-print command-quote)

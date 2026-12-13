@@ -100,3 +100,21 @@ message is the one tmux 3.8 shows on its status line for the same line.
 ```
 ---
     ("2" #t ())
+
+## written back
+
+### a command whole, its bare flags together and in order, then each with a value, ; between commands
+
+```tmux
+(write (command-print (List ref 1 (command-parse "selectw -t 1 -l ; send -l -t 0 x ; neww -d -n nm -t 3 ; setenv -gF A '#{b}' ; display-popup -E 'echo hi'"))))
+```
+---
+    "select-window -l -t 1 ; send-keys -l -t 0 x ; new-window -d -n nm -t 3 ; set-environment -Fg A \"#{b}\" ; display-popup -E \"echo hi\""
+
+### each word quoted as tmux quotes it: "..." for a space, # ' ; $ { } %, '...' for a ", a backslash before one such alone or a ~ that starts
+
+```tmux
+(write (command-print (List ref 1 (command-parse "send -t 0 hello 'two words' '' 'a\"b' 'x$y' 'semi;colon' 'a#b' \"it's\" 'pct%x' 'back\\slash' '~home' '~' ';' '$' '\"' ' ' '~a b' 'a`c'"))))
+```
+---
+    "send-keys -t 0 hello \"two words\" '' 'a\"b' \"x\\$y\" \"semi;colon\" \"a#b\" \"it's\" \"pct%x\" back\\\\slash \\~home \\~ \\; \\$ \\\" \" \" \"\\~a b\" a`c"
