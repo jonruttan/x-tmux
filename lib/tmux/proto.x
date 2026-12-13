@@ -12,12 +12,15 @@
 ; NULs.  The types:
 ;
 ;   client to server   N new session   COLS TAB ROWS TAB DETACHED TAB NAME TAB CWD
-;                      A attach        COLS TAB ROWS TAB NAME, COLS 0 from a
-;                                      client not on a terminal
+;                                      TAB ENV
+;                      A attach        COLS TAB ROWS TAB NAME TAB ENV, COLS 0
+;                                      from a client not on a terminal
 ;                      L list sessions
 ;                      K kill the server
-;                      C a command     TMUX US TMUX_PANE US WORD US WORD ...,
+;                      C a command     TMUX US TMUX_PANE US CWD US WORD US WORD ...,
 ;                                      US ASCII's unit separator, 31
+;                      ENV             the client's environment, NAME=VALUE US
+;                                      NAME=VALUE ...
 ;                      I input         the keys typed
 ;                      S size          COLS TAB ROWS
 ;   server to client   O output        bytes for the terminal

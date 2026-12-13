@@ -89,8 +89,9 @@
 #             and select-layout -t, list-windows and list-panes in their
 #             forms, show-options, rename-session, send-keys' bytes,
 #             kill-session, capture-pane, wait-for, pipe-pane,
-#             run-shell, if-shell, #() and setw, the
-#             buffers' set-buffer, list-buffers, delete-buffer and
+#             run-shell, if-shell, #() and setw, set-environment and
+#             show-environment, set-hook, show-hooks and the hooks going
+#             off, the buffers' set-buffer, list-buffers, delete-buffer and
 #             paste-buffer -b, and the errors of each
 #
 # x-tmux runs from a shell in a tmux pane, each on a socket of its own, -f
@@ -924,6 +925,65 @@ shelled() {
 	said $1 setw -g mode-keys vi; said $1 show -gw mode-keys; said $1 set-window-option -g mode-keys emacs
 }
 both "run-shell's output and status, -C, -E, -c; if-shell's choice, -F; #() from the shell; setw" shelled
+# the servers' own environments differ, x-tmux's by the bundle's
+# variables, so only names set here are shown
+environed() {
+	f=$fx/env.$1
+	said $1 showenv -t work DISPLAY; said $1 setenv -t work BAR 1; said $1 setenv -g BAZ 2; said $1 setenv -t work -r HOME
+	said $1 setenv -t work -h HID x; said $1 setenv -g QQ 1; said $1 setenv -gr QQ; said $1 setenv -gh GH y
+	said $1 showenv -t work BAR; said $1 showenv -t work HOME; said $1 showenv -t work HID; said $1 showenv -t work -h HID
+	said $1 showenv -t work -s BAR; said $1 showenv -t work -s HOME; said $1 setenv -g Q 'a"b$c`d\e'; said $1 showenv -gs Q
+	said $1 showenv -t work NOPE; said $1 setenv -t work -u BAR; said $1 showenv -t work BAR
+	said $1 setenv -t work -F FMT '#{session_name}'; said $1 showenv -t work FMT; said $1 setenv -t work BAR 1
+	said $1 setenv; said $1 setenv A B C; said $1 setenv 'A=B' x; said $1 setenv '' x; said $1 setenv -u A b
+	said $1 setenv -r A b; said $1 setenv -t nosuch A b; said $1 showenv -t nosuch A; said $1 setenv ONE
+	said $1 run-shell 'echo "[$BAZ][${QQ-unset}][${GH-hidden}]"'
+	$1 neww -d -t work:7
+	$1 send -t work:7 "echo \"[\$BAR][\$BAZ][\${HOME-unset}][\${HID-hidden}][\$FMT]\" >$f" Enter
+	i=0
+	while [ ! -s "$f" ] && [ $i -lt 20 ]; do i=$((i + 1)); sleep 0.5; done
+	cat "$f"
+	$1 killw -t work:7
+}
+both "set-environment's global and session variables, -r, -h, -u, -F, show-environment's forms, a new pane's and a job's" environed
+hooked() {
+	said $1 neww -d -t work:7
+	said $1 set-hook -g window-renamed "setenv -gF WR '#{hook}|#{hook_window_name}'"; said $1 renamew -t work:7 zz
+	sleep 1; said $1 showenv -g WR
+	said $1 set-hook -g after-new-window "setenv -gF HOOKED '#{hook}|#{hook_window}'"
+	said $1 set-hook -ga after-new-window 'setenv -g HOOK2 yes'; said $1 show-hooks -g after-new-window
+	said $1 neww -d -t work:8; sleep 1; said $1 showenv -g HOOKED; said $1 showenv -g HOOK2
+	said $1 set-hook -g session-renamed "setenv -gF REN '#{hook}|#{hook_session_name}'"; said $1 rename -t cap cap2
+	sleep 1; said $1 showenv -g REN
+	said $1 set-hook -g pane-exited "setenv -gF EX '#{hook}|#{hook_pane}'"; said $1 splitw -t work:7
+	p=$($1 display -p -t work:7.1 '#{pane_id}')
+	$1 send -t work:7.1 exit Enter
+	i=0
+	while [ "$($1 showenv -g EX 2>/dev/null)" = "" ] && [ $i -lt 20 ]; do i=$((i + 1)); sleep 0.5; done
+	[ "$($1 showenv -g EX)" = "EX=pane-exited|$p" ] && echo "the pane that exited"
+	said $1 set-hook -g session-created "setenv -gF SC '#{hook_session_name}'"; $1 new -d -s hk $(sized $1)
+	sleep 1; said $1 showenv -g SC
+	said $1 set-hook -g session-closed "setenv -gF SX '#{hook}|#{hook_session_name}'"; said $1 kill-session -t hk
+	sleep 1; said $1 showenv -g SX
+	said $1 set-hook -g window-unlinked "setenv -gF WU '#{hook}'"; said $1 killw -t work:8; sleep 1; said $1 showenv -g WU
+	said $1 set-hook -g 'after-new-window[5]' 'display -p five'; said $1 show-hooks -g after-new-window
+	said $1 set-hook -gu 'after-new-window[0]'; said $1 show-hooks -g after-new-window
+	said $1 show-hooks -g 'after-new-window[9]'; said $1 show-hooks -g after-new-windo; said $1 show-hooks -g session-created
+	said $1 set-hook -gu after-new-window; said $1 show-hooks -g after-new-window
+	said $1 set-hook -g nosuch x; said $1 set-hook -g after-new-window; said $1 set-hook -g after-new-window nosuchcmd
+	said $1 show-hooks -g nosuch; said $1 set-hook -g after-ne x
+	said $1 set-hook -R -g session-renamed; sleep 1; said $1 showenv -g REN
+	said $1 set-hook -g after-select-window 'setenv -g SW ran'; said $1 selectw -t work:99; said $1 showenv -g SW
+	said $1 set-hook -g client-resized "display -p 'two words' ; send -l -t 0 x ; selectw -l -t 1 ; display -p \"it's\" ; display -p '' ; display -p 'a\"b' ; display -p '~h' ; display -p '\$' ; send -t 0 a '#b' 'c d' '~'"
+	said $1 show-hooks -g client-resized
+	$1 show-hooks -g | wc -l | tr -d ' '; $1 show-hooks -gw | wc -l | tr -d ' '
+	said $1 set-hook -g after-display-message 'setenv -g DM yes'; said $1 display -p -t work hi; sleep 1; said $1 showenv -g DM
+	for h in window-renamed session-renamed pane-exited session-created session-closed window-unlinked after-select-window client-resized after-display-message; do
+		$1 set-hook -gu $h
+	done
+	$1 killw -t work:7
+}
+both "set-hook's hooks going off, their formats, an array's entries, -a, -u, -R, show-hooks' forms and refusals, commands written back" hooked
 buffered() {
 	said $1 deleteb
 	said $1 setb one; said $1 setb -b named "a named"; said $1 setb "two

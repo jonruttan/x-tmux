@@ -79,7 +79,8 @@
   copy-incremental copy-matches copy-marked? copy-jump)
 (import tmux/layout layout-new layout-rects layout-borders layout-split layout-remove layout-panes
   layout-resize layout-fit layout-size layout-beside layout-relabel layout-names layout-arrange)
-(import tmux/command command-parse command-read command-list command-words command-matches command-flag)
+(import tmux/command command-parse command-read command-list command-words command-matches command-flag
+  command-print)
 (import tmux/keys key-read key-name key-bytes key-text-bytes)
 (import tmux/proto proto-conn proto-fd proto-send! proto-send-text! proto-fill! proto-each! proto-text
   proto-fields)
@@ -88,7 +89,7 @@
 (import tmux/tree tree-enter tree-build tree-key tree-up tree-down tree-resize tree-current tree-tagged tree-screen)
 
 (import x/core/doors str-make str->ptr ptr->str ptr->int int->ptr ptr-ref ptr-set! ptr-ref-word ptr-set-word! ptr-call str-byte-len
-  str-byte-sub int= ffi-dlopen ffi-dlsym)
+  str-byte-sub str-byte-ref int= ffi-dlopen ffi-dlsym)
 (import tmux/num tmux-num tmux-int)
 (def %num tmux-num)
 (def %to-int (fn (_ s) (tmux-int s 10)))
@@ -201,6 +202,7 @@
 (def %repeat 0)      ; until when an arrow repeats its command, in microseconds since the epoch
 (def %numbers 0)     ; until when the panes' numbers show, in microseconds since the epoch, or 0
 (def %touched #f)    ; whether there is something to render
+(def %env ())        ; the session's environment, as %env-global is the server's
 
 ; A session: a one-slot list holding its record, the globals above in order.
 (def %current ())
@@ -210,7 +212,7 @@
       (do (%save-window!)
           (%set-first! %current
             (list %name %created %tree %panes %active %sid %rows %cols %prefix %client %done
-              %windows %window %last %cwd %prompt %message %until %recent %repeat %numbers))))))
+              %windows %window %last %cwd %prompt %message %until %recent %repeat %numbers %env))))))
 (def %enter!
   (fn (_ s)
     (unless (eq? s %current)
@@ -223,7 +225,7 @@
           (set! %windows (List ref 11 r)) (set! %window (List ref 12 r)) (set! %last (List ref 13 r))
           (set! %cwd (List ref 14 r)) (set! %prompt (List ref 15 r)) (set! %message (List ref 16 r))
           (set! %until (List ref 17 r)) (set! %recent (List ref 18 r)) (set! %repeat (List ref 19 r))
-          (set! %numbers (List ref 20 r))
+          (set! %numbers (List ref 20 r)) (set! %env (List ref 21 r))
           (set! %current s)))))
 (def %record-name (fn (_ s) (first (first s))))
 (def %record-client (fn (_ s) (if (eq? s %current) %client (List ref 9 (first s)))))
@@ -257,8 +259,10 @@
       (List fold (fn (_ acc s) (List append acc (List map %pane-fd (List ref 3 (first s))))) () %sessions)
       (%pipe-fds) (%job-fds))))
 
-; SHELL, or /bin/sh, in CWD on a new pseudo-terminal of COLS x ROWS with
-; TERM screen, and TMUX and TMUX_PANE as tmux sets them for pane ID: the
+; SHELL, or /bin/sh, in CWD on a new pseudo-terminal of COLS x ROWS, in
+; %env-merged's environment with TERM screen, HOME the server's when it
+; has none, as tmux gives a pane one, and TMUX and TMUX_PANE as tmux sets
+; them for pane ID: the
 ; socket, the server's pid and the session's id, and the pane's.  Answers
 ; (PID . MASTER), the master non-blocking, or nil.
 (def %shell
@@ -268,7 +272,10 @@
     (match
       ((null? child) ())
       ((= (first child) 0)
-        (do (Sys setenv "TERM" "screen")
+        (do (%env-push!)
+            (when (null? (Sys getenv "HOME"))
+              ((fn (_ e) (unless (if (null? e) #t (null? (List ref 1 e))) (Sys setenv "HOME" (List ref 1 e)))) (%env-find %env-global "HOME")))
+            (Sys setenv "TERM" "screen")
             (Sys setenv "TMUX" tmux)
             (Sys setenv "TMUX_PANE" (Str8 append "%" (%num id)))
             (Sys chdir cwd)
@@ -639,6 +646,7 @@
       ((fn (self ws) (match ((null? ws) (list w)) ((< i (first (first ws))) (pair w ws)) (#t (pair (first ws) (self (rest ws))))))
        %windows))
     (if show (%show-window! w) (do (%place! w) (%draw-status) (set! %touched #t)))
+    (%hook! "window-linked" (%window-hook w))
     i))
 
 ; THEN run with window WI shown for it, and the window shown before shown
@@ -661,6 +669,7 @@
 ; place.
 (def %close-window!
   (fn (_ i)
+    (%hook! "window-unlinked" (%window-hook (%window-at i)))
     (set! %windows (List filter (fn (_ w) (not (= (first w) i))) %windows))
     (set! %last (List filter (fn (_ x) (not (= x i))) %last))
     (match
@@ -689,7 +698,8 @@
 
 ; Window I's name looked at now, as tmux's automatic-rename looks: its
 ; active pane's foreground program, or [tmux] while the pane is in copy
-; mode; the status line drawn again when it changes.
+; mode; the status line drawn again when it changes, and window-renamed
+; set off but for the first look, which names a new window.
 (def %check-name!
   (fn (_ i)
     (%save-window!)
@@ -700,7 +710,8 @@
       (do (def p (%pane (List ref 2 w)))
           (def name (if (%in-mode? p) "[tmux]" (%program (%pane-fd p))))
           (unless (if (null? name) #t (str=? name (List ref 3 w)))
-            (do (%window-set! i 3 name) (%draw-status) (set! %touched #t)))))))
+            (do (%window-set! i 3 name) (%draw-status) (set! %touched #t)
+                (unless (= (List ref 5 w) 0) (%hook! "window-renamed" (%window-hook (%window-at i))))))))))
 
 ; Window I's name to be looked at: now, or once 500 ms have passed since
 ; it last was, tmux's NAME_INTERVAL.
@@ -722,7 +733,8 @@
   (fn (_ i name)
     (%window-set! i 3 name)
     (%window-set! i 4 #f)
-    (%draw-status)))
+    (%draw-status)
+    (%hook! "window-renamed" (%window-hook (%window-at i)))))
 
 ; --- the status line's messages and questions -----------------------------
 
@@ -1341,6 +1353,12 @@
     (def pane! (fn (_ then) (found (lit pane) (fn (_ wi id) (then id wi)))))
     (def window! (fn (_ then) (found (lit window) (fn (_ wi id) (then wi)))))
     (def session! (fn (_ then) (found (lit session) (fn (_ wi id) (then)))))
+    ; session! for the environment's commands, whose target not found is
+    ; tmux's no such session
+    (def env-session!
+      (fn (_ then)
+        (if (if (null? (target)) #f (str? (%find (lit session) (target) %current))) (Str8 append "no such session: " (target))
+          (session! then))))
     ; the target pane's window shown for THEN, given the pane; answers
     ; what THEN answers
     (def in-window!
@@ -1372,6 +1390,40 @@
            ((fn (_ s) (if (null? s) (Str8 append "invalid option: " (first args)) (%set-option! (first args) (List ref 2 s))))
             (List find (fn (_ s) (str=? (first s) (first args))) %option-specs))
            (%set-option! (first args) (if (null? (rest args)) () (first (rest args)))))))
+      ((is? "set-environment")
+        ; the global environment, or the target session's; a file read
+        ; before the first session sets none of a session's; -F's format
+        ; expanded in the session the variable is set for
+        ((fn (_ value)
+           (def change (fn (_ env) (%env-change env (first args) (value) (on? "u") (on? "r") (on? "h"))))
+           (match
+             ((on? "g") ((fn (_ r) (if (str? r) r (do (set! %env-global (rest r)) ()))) (change %env-global)))
+             ((if (null? %current) (null? (target)) #f) ((fn (_ r) (if (str? r) r ())) (change ())))
+             (#t (env-session! (fn (_) ((fn (_ r) (if (str? r) r (do (set! %env (rest r)) ()))) (change %env)))))))
+         (fn (_)
+           (match
+             ((null? (rest args)) ())
+             ((on? "F") (if (null? %current) (format-expand (first (rest args)) (%look () ())) (%format (first (rest args)))))
+             (#t (first (rest args)))))))
+      ((is? "show-environment")
+        ((fn (_ name)
+           (if (on? "g") (%show-env %env-global name (on? "h") (on? "s"))
+             (env-session! (fn (_) (%show-env %env name (on? "h") (on? "s"))))))
+         (if (null? args) () (first args))))
+      ((is? "set-hook")
+        ((fn (_ h)
+           (match
+             ((str? h) h)
+             ((on? "R") (done (%hook! (first h) ())))
+             ((on? "u")
+               (done (%hooks-put! (first h) (if (null? (rest h)) () (List filter (fn (_ e) (not (= (first e) (rest h)))) (%hook-entries (first h)))))))
+             ((null? (rest args)) "empty value")
+             (#t ((fn (_ parsed) (if (first parsed) (done (%hook-set! (first h) (rest h) (on? "a") (List ref 1 parsed))) (List ref 1 parsed)))
+                  (command-parse (first (rest args)))))))
+         (%hook-named (first args))))
+      ((is? "show-hooks")
+        (if (null? args) (done (%show-hooks! (if (on? "w") %window-hooks (if (on? "p") () %session-hooks)) ()))
+          ((fn (_ h) (if (str? h) h (done (%show-hooks! () h)))) (%hook-named (first args)))))
       ((is? "source-file")
         ; the files read until one is not there or does not read, and
         ; those read before it run
@@ -1481,7 +1533,8 @@
         (session!
           (fn (_)
             (if (not (null? (%named (first args)))) (Str8 append "duplicate session: " (first args))
-              (do (set! %name (first args)) (%stash!) (%draw-status) (set! %touched #t))))))
+              (do (set! %name (first args)) (%stash!) (%draw-status) (set! %touched #t)
+                  (%hook! "session-renamed" (%session-hook)))))))
       ((is? "list-windows")
         (do (def line
               (fn (_ wi)
@@ -1902,6 +1955,8 @@
     (fn (_ name)
       (match
         ((if (< 0 (str-byte-len name)) (= (ptr-ref (str->ptr name) 0 1) 40) #f) (%format-job (str-byte-sub name 1 (- (str-byte-len name) 1))))
+        ((if (str=? name "hook") #t (%prefix? "hook_" name))
+          (if (null? %hook-formats) () ((fn (_ f) (if (null? f) () (rest f))) (List find (fn (_ f) (str=? (first f) name)) (first %hook-formats)))))
         ((if (null? w) (not (server? name)) #f) (option name))
         ((str=? name "session_name") %name)
         ((str=? name "session_windows") (%num (List length %windows)))
@@ -2518,7 +2573,9 @@
           (%pipe-out! (%pane-id p) at got)
           (when (%holds? %tree (%pane-id p)) (set! %touched #t))
           (%name-due! (first (%window-of (%pane-id p)))))
-      (when (if (= got 0) #t (%gone? (%pane-pid p))) (%remove! (%pane-id p))))))
+      (when (if (= got 0) #t (%gone? (%pane-pid p)))
+        (do (%hook! "pane-exited" (%pane-hook (%window-of (%pane-id p)) (%pane-id p)))
+            (%remove! (%pane-id p)))))))
 
 ; Bytes fed since the heap was last collected, a round of the loop
 ; counted as 1024: x collects only when asked, and a server runs for as
@@ -2535,16 +2592,18 @@
 
 ; COMMAND run by /bin/sh in DIR, the server's when nil, with IN, OUT and
 ; ERR its standard input, output and error, /dev/null for each nil, and
-; every descriptor of CLOSE above 2 closed in it, and TMUX set as tmux
-; sets it for a job: the socket, the server's pid and the session's id,
-; -1 without one, and no TMUX_PANE.  Answers its pid, or -1.
+; every descriptor of CLOSE above 2 closed in it, in %env-merged's
+; environment with TMUX set as tmux sets it for a job: the socket, the
+; server's pid and the session's id, -1 without one, and no TMUX_PANE.
+; Answers its pid, or -1.
 (def %sh!
   (fn (_ command dir in out err close)
     (def tmux (Str8 append %socket-path "," (%num (Sys getpid)) "," (if (null? %current) "-1" (%num %sid))))
     (def pid (Sys fork))
     (when (= pid 0)
       (do (guard (e (Sys exit 125))
-            (do (Sys setenv "TMUX" tmux)
+            (do (%env-push!)
+                (Sys setenv "TMUX" tmux)
                 (Sys unsetenv "TMUX_PANE")
                 (def null (File open "/dev/null" (lit rdwr)))
                 (Sys dup2 (if (null? in) null in) 0)
@@ -3005,7 +3064,10 @@
 ; commands after it; one that runs a shell command (run-shell, if-shell,
 ; source-file's commands) parks it on its job, to go on once that ends.
 ; A command may be a function, run in its place: a job's ending, or a
-; file's line.  Without a session that is still there, none is entered.
+; file's line, or a hook's formats.  A command that works sets off
+; after-NAME, and the hooks a command sets off run next, before the
+; commands after it.  Without a session that is still there, none is
+; entered.
 (def %run-for!
   (fn (self c base commands keep)
     (def live (if (null? base) #f (not (null? (List find (fn (_ s) (eq? s base)) %sessions)))))
@@ -3015,18 +3077,22 @@
     (match
       ((if (null? commands) #t (if (null? c) (if (null? %current) #f %done) #f)) (if (null? keep) (%finish! c ()) (do (set! %asked #f) (keep #t))))
       (#t
-        ((fn (_ w)
+        ((fn (_ command)
+           (def w (if (procedure? command) (command) (%run! command)))
+           (unless (if (str? w) #t (procedure? command)) (%hook! (Str8 append "after-" (first command)) ()))
+           (def fired (%take-fired!))
+           (def next (List append fired (rest commands)))
            (match
-             ((null? w) (self c base (rest commands) keep))
-             ((str? w) (if (null? keep) (%finish! c w) (do (keep w) (self c base (rest commands) keep))))
-             ((eq? (first w) (lit then)) (self c base (List append (List ref 1 w) (rest commands)) keep))
+             ((null? w) (self c base next keep))
+             ((str? w) (if (null? keep) (do (set! %fired fired) (%finish! c w)) (do (keep w) (self c base next keep))))
+             ((eq? (first w) (lit then)) (self c base (List append (List ref 1 w) next) keep))
              ((eq? (first w) (lit job))
                (do (unless (null? c) (%tell! c))
                    (set! %asked #f)
-                   ((fn (_ wrong) (unless (null? wrong) (if (null? keep) (%finish! c wrong) (do (keep wrong) (self c base (rest commands) keep)))))
-                    ((List ref 1 w) (list c base (rest commands) keep)))))
-             (#t (%park! (List ref 1 w) (List ref 2 w) (list c base (rest commands) keep)))))
-         ((fn (_ command) (if (procedure? command) (command) (%run! command))) (first commands)))))))
+                   ((fn (_ wrong) (unless (null? wrong) (if (null? keep) (%finish! c wrong) (do (keep wrong) (self c base next keep)))))
+                    ((List ref 1 w) (list c base next keep)))))
+             (#t (%park! (List ref 1 w) (List ref 2 w) (list c base next keep)))))
+         (first commands))))))
 (def %finish!
   (fn (_ c wrong)
     (set! %asked #f)
@@ -3091,6 +3157,224 @@
       ((not (null? (List find (fn (_ x) (str=? x channel)) %woken)))
         (do (set! %woken (List filter (fn (_ x) (not (str=? x channel))) %woken)) ()))
       (#t (list (lit wait) channel #f)))))
+
+; --- the environment ---------------------------------------------------------
+
+; The global environment, and the session's in %env: (NAME VALUE HIDDEN)
+; each in name order, VALUE nil for one to be taken from a new process's
+; (setenv -r), HIDDEN for one kept from them (-h).  The global one is the
+; server's as it starts.  A session's takes update-environment's names
+; from the client that makes it or attaches to it, those the client does
+; not have to be taken away; the names are tmux 3.8a's default, which
+; x-tmux does not let be set.
+(def %env-global ())
+(def %update-environment
+  (lit ("DISPLAY" "KRB5CCNAME" "MSYSTEM" "SSH_ASKPASS" "SSH_AUTH_SOCK" "SSH_AGENT_PID" "SSH_CONNECTION"
+        "WAYLAND_DISPLAY" "WINDOWID" "XAUTHORITY" "XDG_CURRENT_DESKTOP" "XDG_SESSION_DESKTOP" "XDG_SESSION_TYPE")))
+
+; NAME=VALUE as (NAME VALUE #f), split at its first =.
+(def %env-entry
+  (fn (_ text)
+    (def n (str-byte-len text))
+    ((fn (self i)
+       (match
+         ((= i n) (list text "" #f))
+         ((= (str-byte-ref text i) 61) (list (str-byte-sub text 0 i) (str-byte-sub text (+ i 1) (- n (+ i 1))) #f))
+         (#t (self (+ i 1)))))
+     0)))
+(def %env-find (fn (_ env name) (List find (fn (_ e) (str=? (first e) name)) env)))
+(def %env-unset (fn (_ env name) (List filter (fn (_ e) (not (str=? (first e) name))) env)))
+(def %env-set
+  (fn (_ env name value hidden)
+    (def before? (fn (_ e) (< (%int (ptr-call %c-strcmp (str->ptr (first e)) (str->ptr name))) 0)))
+    (List append (List filter before? env) (list (list name value hidden))
+      (List filter (fn (_ e) (if (before? e) #f (not (str=? (first e) name)))) env))))
+
+; ENV with update-environment's names as GIVEN has them, NAME=VALUE each.
+(def %env-update
+  (fn (_ env given)
+    (def entries (List map %env-entry given))
+    (List fold (fn (_ acc name) ((fn (_ e) (%env-set acc name (if (null? e) () (List ref 1 e)) #f)) (%env-find entries name)))
+      env %update-environment)))
+
+; The environment a process started now gets: the global one with the
+; session's over it, none of a session when none is entered.
+(def %env-merged
+  (fn (_)
+    (List fold (fn (_ acc e) (%env-set acc (first e) (List ref 1 e) (List ref 2 e))) %env-global
+      (if (null? %current) () %env))))
+
+; In a process just forked, its environment made %env-merged's: every
+; variable taken away, and those neither to be taken nor hidden set.
+(def %env-push!
+  (fn (_)
+    (def given (%env-merged))
+    (List for-each (fn (_ text) (Sys unsetenv (first (%env-entry text)))) (Sys environ))
+    (List for-each (fn (_ e) (unless (if (null? (List ref 1 e)) #t (List ref 2 e)) (Sys setenv (first e) (List ref 1 e)))) given)))
+
+; show-environment's lines for ENV, as tmux writes them: NAME's or every
+; variable's, of those HIDDEN or not as asked; NAME=VALUE, or -NAME for
+; one to be taken away; with SHELL, as sh commands to set or unset them.
+; Answers nil, or tmux's message for a NAME not there.
+(def %show-env
+  (fn (_ env name hidden shell)
+    (def line
+      (fn (_ e)
+        (match
+          ((if shell (null? (List ref 1 e)) #f) (Str8 append "unset " (first e) ";"))
+          (shell (Str8 append (first e) "=\"" (%sh-escaped (List ref 1 e)) "\"; export " (first e) ";"))
+          ((null? (List ref 1 e)) (Str8 append "-" (first e)))
+          (#t (Str8 append (first e) "=" (List ref 1 e))))))
+    (def shown? (fn (_ e) (if (List ref 2 e) hidden (not hidden))))
+    (if (null? name)
+      (do (List for-each (fn (_ e) (when (shown? e) (%said! (line e)))) env) ())
+      ((fn (_ e) (match ((null? e) (Str8 append "unknown variable: " name)) ((shown? e) (do (%said! (line e)) ())) (#t ())))
+       (%env-find env name)))))
+
+; TEXT for sh's "...": a $, `, " or backslash after a backslash.
+(def %sh-escaped
+  (fn (_ text)
+    (def n (str-byte-len text))
+    ((fn (self i acc)
+       (if (= i n) (Str8 join "" (List reverse acc))
+         ((fn (_ b) (self (+ i 1) (pair (Str8 append (if (if (= b 36) #t (if (= b 96) #t (if (= b 34) #t (= b 92)))) "\\" "")
+                                         (str-byte-sub text i 1))
+                                    acc)))
+          (str-byte-ref text i))))
+     0 ())))
+
+; set-environment's change to ENV for NAME, as tmux makes it: -u takes it
+; out, -r marks it to be taken away, else it is set to VALUE, hidden when
+; HIDDEN.  Answers (#t . ENV), or tmux's message.
+(def %env-change
+  (fn (_ env name value unset remove hidden)
+    (def n (str-byte-len name))
+    (match
+      ((= n 0) "empty variable name")
+      (((fn (self i) (if (= i n) #f (if (= (str-byte-ref name i) 61) #t (self (+ i 1))))) 0) "variable name contains =")
+      ((if unset (not (null? value)) #f) "can't specify a value with -u")
+      (unset (pair #t (%env-unset env name)))
+      ((if remove (not (null? value)) #f) "can't specify a value with -r")
+      (remove (pair #t (%env-set env name () #f)))
+      ((null? value) "no value specified")
+      (#t (pair #t (%env-set env name value hidden))))))
+
+; --- hooks -----------------------------------------------------------------
+
+; tmux 3.8a's hooks, those of a session and those of a window or pane, in
+; its order.  x-tmux sets off after-NAME after each command NAME that
+; worked, and session-created, session-closed, session-renamed,
+; window-linked, window-unlinked, window-renamed, pane-exited,
+; client-attached and client-detached; the others may be set, and never
+; go off.
+(def %session-hooks
+  (lit ("after-bind-key" "after-capture-pane" "after-copy-mode" "after-display-message" "after-display-panes"
+        "after-kill-pane" "after-list-buffers" "after-list-clients" "after-list-keys" "after-list-panes"
+        "after-list-sessions" "after-list-windows" "after-load-buffer" "after-lock-server" "after-new-session"
+        "after-new-window" "after-paste-buffer" "after-pipe-pane" "after-refresh-client" "after-rename-session"
+        "after-rename-window" "after-resize-pane" "after-resize-window" "after-save-buffer" "after-select-layout"
+        "after-select-pane" "after-select-window" "after-send-keys" "after-set-buffer" "after-set-environment"
+        "after-set-hook" "after-set-option" "after-show-environment" "after-show-messages" "after-show-options"
+        "after-split-window" "after-swap-window" "after-unbind-key" "alert-activity" "alert-bell" "alert-silence"
+        "client-active" "client-attached" "client-created" "client-closed" "client-detached" "client-focus-in"
+        "client-focus-out" "client-resized" "client-session-changed" "client-light-theme" "client-dark-theme"
+        "command-error" "marked-pane-changed" "session-closed" "session-created" "session-added-to-group"
+        "session-renamed" "session-removed-from-group" "session-window-changed" "window-linked" "window-unlinked")))
+(def %window-hooks
+  (lit ("pane-activity" "pane-bell" "pane-command-finished" "pane-command-started" "pane-created" "pane-died"
+        "pane-exited" "pane-focus-in" "pane-focus-out" "pane-mode-changed" "pane-mode-entered" "pane-mode-exited"
+        "pane-moved" "pane-prompt-closed" "pane-prompt-opened" "pane-resized" "pane-set-clipboard"
+        "pane-shell-prompt" "pane-title-changed" "window-created" "window-closed" "window-layout-changed"
+        "window-pane-changed" "window-renamed" "window-resized" "window-unzoomed" "window-zoomed")))
+
+; The hooks set, (NAME . ENTRIES), ENTRIES ((INDEX COMMANDS) ...) in index
+; order: one table, whichever of -g, -w, -p or a target sets them.
+(def %hooks ())
+(def %hook-entries (fn (_ name) ((fn (_ h) (if (null? h) () (rest h))) (List find (fn (_ h) (str=? (first h) name)) %hooks))))
+(def %hooks-put!
+  (fn (_ name entries)
+    (def others (List filter (fn (_ h) (not (str=? (first h) name))) %hooks))
+    (set! %hooks (if (null? entries) others (pair (pair name entries) others)))))
+
+; TEXT, NAME or NAME[N], as set-hook and show-hooks find it: (NAME . N),
+; N nil for none, or tmux's message.  A prefix of only one hook's name
+; names it.
+(def %hook-named
+  (fn (_ text)
+    (def n (str-byte-len text))
+    (def open ((fn (self i) (match ((= i n) -1) ((= (str-byte-ref text i) 91) i) (#t (self (+ i 1))))) 0))
+    (def base (if (< open 0) text (str-byte-sub text 0 open)))
+    (def index
+      (if (< open 0) ()
+        (if (if (< (+ open 2) n) (= (str-byte-ref text (- n 1)) 93) #f)
+          (guard (e (lit bad)) (tmux-int (str-byte-sub text (+ open 1) (- n (+ open 2))) 10))
+          (lit bad))))
+    (def all (List append %session-hooks %window-hooks))
+    (def matches (if (List any? (fn (_ h) (str=? h base)) all) (list base) (List filter (fn (_ h) (%prefix? base h)) all)))
+    (match
+      ((if (null? matches) #t (eq? index (lit bad))) (Str8 append "invalid option: " text))
+      ((not (null? (rest matches))) (Str8 append "ambiguous option: " text))
+      (#t (pair (first matches) index)))))
+
+; Hook NAME's COMMANDS set: at INDEX, after its last with APPEND, else in
+; the place of all it had.
+(def %hook-set!
+  (fn (_ name index append commands)
+    (def had (%hook-entries name))
+    (def at (match ((not (null? index)) index) ((if append (not (null? had)) #f) (+ 1 (first (first (List reverse had))))) (#t 0)))
+    (def kept (if (if (null? index) (not append) #f) () (List filter (fn (_ e) (not (= (first e) at))) had)))
+    (%hooks-put! name (List sort (fn (_ a b) (< (first a) (first b))) (pair (list at commands) kept)))))
+
+; show-hooks' lines: NAME's, or every hook's of NAMES; each command set,
+; NAME[N] and it as tmux writes it back, and a hook with none its name.
+(def %show-hooks!
+  (fn (_ names h)
+    (def line (fn (_ name e) (Str8 append name "[" (%num (first e)) "] " (command-print (List ref 1 e)))))
+    (def each
+      (fn (_ name)
+        ((fn (_ es) (if (null? es) (%said! name) (List for-each (fn (_ e) (%said! (line name e))) es))) (%hook-entries name))))
+    (match
+      ((null? h) (List for-each each names))
+      ((null? (rest h)) (each (first h)))
+      (#t ((fn (_ e) (%said! (if (null? e) (Str8 append (first h) "[" (%num (rest h)) "] ") (line (first h) e))))
+           (List find (fn (_ e) (= (first e) (rest h))) (%hook-entries (first h))))))))
+
+; Hooks set off and not yet run: their commands, to run next in the run
+; that set them off, or in one of their own in the session %fired-in.
+; Each hook's are between a function giving #{hook} and FORMATS, (NAME .
+; VALUE) each, their values, and one taking them away.
+(def %fired ())
+(def %fired-in ())
+(def %hook-formats ())
+(def %hook!
+  (fn (_ name formats)
+    (def entries (%hook-entries name))
+    (unless (null? entries)
+      (do (when (null? %fired) (set! %fired-in %current))
+          (set! %fired
+            (List append %fired
+              (list (fn (_) (set! %hook-formats (pair (pair (pair "hook" name) formats) %hook-formats)) ()))
+              (List fold (fn (_ acc e) (List append acc (List ref 1 e))) () entries)
+              (list (fn (_) (unless (null? %hook-formats) (set! %hook-formats (rest %hook-formats))) ()))))))))
+(def %take-fired! (fn (_) ((fn (_ f) (set! %fired ()) f) %fired)))
+
+; The hooks set off outside a run, run; %soon for the loop's next poll
+; not to wait, when what they changed is still to be drawn.
+(def %soon #f)
+(def %run-fired!
+  (fn (_)
+    (unless (null? %fired)
+      (do (set! %due (List append %due (list (list () %fired-in (%take-fired!) ()))))
+          (%go-on!)))))
+
+; The formats a hook set off in the session entered gives, and for window
+; W, and for pane ID in it.
+(def %session-hook (fn (_) (list (pair "hook_session" (Str8 append "$" (%num %sid))) (pair "hook_session_name" %name))))
+(def %window-hook
+  (fn (_ w)
+    (List append (%session-hook)
+      (list (pair "hook_window" (Str8 append "@" (%num (List ref 10 w)))) (pair "hook_window_name" (List ref 3 w))))))
+(def %pane-hook (fn (_ w id) (pair (pair "hook_pane" (Str8 append "%" (%num id))) (%window-hook w))))
 
 ; --- run-shell and if-shell ---------------------------------------------
 
@@ -3182,6 +3466,7 @@
   (fn (_)
     (%detach! "[exited]")
     (%hang-up!)
+    (%hook! "session-closed" (%session-hook))
     (def s %current)
     (set! %sessions (List filter (fn (_ x) (not (eq? x s))) %sessions))
     (set! %current ())
@@ -3193,7 +3478,8 @@
     (unless (null? %client)
       (do (set! %ofill 0)
           (%leave! %client 0 line)
-          (set! %client ())))))
+          (set! %client ())
+          (%hook! "client-detached" (%session-hook))))))
 
 ; A client sent away: told to print LINE and exit with STATUS, its
 ; connection closed.
@@ -3223,11 +3509,20 @@
     (set! %client c)
     (set! %cols cols) (set! %rows rows)
     (%redraw!)
-    (%settle!)))
+    (%settle!)
+    (%hook! "client-attached" (%session-hook))))
 
 (def %now (fn (_) (ptr-call %c-time 0)))
 
-; A new session: COLS TAB ROWS TAB DETACHED TAB NAME TAB CWD.
+; The environment a client sends from field K of F on, its NAME=VALUE
+; entries split by US, and its fields joined again, a value may hold a tab.
+(def %given-env
+  (fn (_ f k)
+    (def tail ((fn (self xs i) (if (if (null? xs) #t (= i k)) xs (self (rest xs) (+ i 1)))) f 0))
+    (if (null? tail) () (List filter (fn (_ e) (< 0 (str-byte-len e))) (Str8 split (%byte 31) (Str8 join "\t" tail))))))
+
+; A new session: COLS TAB ROWS TAB DETACHED TAB NAME TAB CWD TAB the
+; client's environment.
 (def %new!
   (fn (_ c f)
     (def name (if (= (Str8 length (List ref 3 f)) 0) (%num %ids) (List ref 3 f)))
@@ -3242,10 +3537,11 @@
           (set! %prefix #f) (set! %client ()) (set! %done #f)
           (set! %windows ()) (set! %window 0) (set! %last ()) (set! %cwd (List ref 4 f))
           (set! %prompt ()) (set! %message ()) (set! %until 0) (set! %recent ()) (set! %repeat 0)
-          (set! %numbers 0)
+          (set! %numbers 0) (set! %env (%env-update () (%given-env f 5)))
           (set! %sessions (List append %sessions (list s)))
           (set! %started #t)
           (%new-window! () #t)
+          (%hook! "session-created" (%session-hook))
           (unless (null? %config-errors) (do (%show-lines! %config-errors) (set! %config-errors ())))
           (set! %ofill 0)
           (%stash!)
@@ -3253,8 +3549,8 @@
             (%leave! c 0 "")
             (%attach! c (%to-int (first f)) (%to-int (List ref 1 f))))))))
 
-; An attach: COLS TAB ROWS TAB NAME, NAME empty for the newest session
-; with no client, or the newest.
+; An attach: COLS TAB ROWS TAB NAME TAB the client's environment, NAME
+; empty for the newest session with no client, or the newest.
 (def %attach-to!
   (fn (_ c f)
     (def name (List ref 2 f))
@@ -3269,7 +3565,7 @@
       ((null? %sessions) (%leave! c 1 "no sessions"))
       ((null? s) (%leave! c 1 (Str8 append "can't find session: " name)))
       ((str=? (first f) "0") (%leave! c 1 "open terminal failed: not a terminal"))
-      (#t (do (%enter! s) (%attach! c (%to-int (first f)) (%to-int (List ref 1 f))))))))
+      (#t (do (%enter! s) (set! %env (%env-update %env (%given-env f 3))) (%attach! c (%to-int (first f)) (%to-int (List ref 1 f))))))))
 
 ; The sessions, a line each in name order, tmux's.
 (def %list
@@ -3377,11 +3673,13 @@
                   ((< 0 (List ref 20 r)) #t)
                   (#t (not (null? (List find (fn (_ w) (List ref 6 w)) (List ref 11 r)))))))
               %sessions))
-          (def ready (Sys poll fds (if (if (null? saying) (not (%job-ending?)) #f) 1000 100)))
+          (def ready (Sys poll fds (match (%soon 0) ((if (null? saying) (not (%job-ending?)) #f) 1000) (#t 100))))
+          (set! %soon #f)
           (when (%ready? ready %listen)
             (set! %conns (List append %conns (list (proto-conn (Socket accept %listen))))))
           (List for-each (fn (_ c) (when (if (%live? c) (%ready? ready (proto-fd c)) #f) (%hear! c))) %conns)
           (%go-on!)
+          (%run-fired!)
           (%drain! ready)
           (%pipes-heard! ready)
           (when (%jobs-heard! ready) (%go-on!))
@@ -3398,6 +3696,7 @@
                     (unless %done (List for-each (fn (_ w) (when (List ref 6 w) (%name-due! (first w)))) %windows))
                     (%settle!))))
             %sessions)
+          (unless (null? %fired) (do (%run-fired!) (set! %soon #t)))
           (when (if %started (null? %sessions) #f) (do (%release!) (set! %quit #t)))
           (%moved! 1024)
           (self)))))
@@ -3416,6 +3715,7 @@
     (set! %obuf (str-make (+ %ocap 1)))
     (set! %listen fd)
     (set! %socket-path path)
+    (set! %env-global (List fold (fn (_ acc text) ((fn (_ e) (%env-set acc (first e) (List ref 1 e) #f)) (%env-entry text))) () (Sys environ)))
     (%configure! files)
     (guard (e ()) (%serve))
     (List for-each (fn (_ s) (%enter! s) (%hang-up!)) %sessions)

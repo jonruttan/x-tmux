@@ -165,7 +165,7 @@
     (when (if (not detached) (not (Term tty? 0)) #f)
       (do (%write 2 "open terminal failed: not a terminal\n") (Sys exit 1)))
     (def c ((fn (_ c) (if (null? c) (do (%start! path files) (%connect path)) c)) (%connect path)))
-    (def text (Str8 append (%size-text) "\t" (if detached "1" "0") "\t" name "\t" (Sys getcwd)))
+    (def text (Str8 append (%size-text) "\t" (if detached "1" "0") "\t" name "\t" (Sys getcwd) (%environ)))
     (match
       ((null? c) (do (%write 2 (Str8 append "error connecting to " path "\n")) 1))
       (detached (%ask c 78 text))
@@ -180,8 +180,8 @@
     (def c (%connect path))
     (match
       ((null? c) (do (%write 2 "no sessions\n") 1))
-      ((Term tty? 0) (%show c 65 (Str8 append (%size-text) "\t" name)))
-      (#t (%ask c 65 (Str8 append "0\t0\t" name))))))
+      ((Term tty? 0) (%show c 65 (Str8 append (%size-text) "\t" name (%environ))))
+      (#t (%ask c 65 (Str8 append "0\t0\t" name (%environ)))))))
 
 ; list-sessions and kill-server: TYPE asked of the server.
 (def tmux-ask
@@ -201,11 +201,17 @@
   (fn (_ path words)
     (%resolve!)
     (def c (%connect path))
-    (def us (str-make 1))
-    (ptr-set! (str->ptr us) 0 31 1)
+    (def us (%us))
     (def env (fn (_ name) ((fn (_ v) (if (null? v) "" v)) (Sys getenv name))))
     (if (null? c)
       (do (%write 2 (Str8 append "no server running on " path "\n")) 1)
       (%ask c 67 (Str8 join us (pair (env "TMUX") (pair (env "TMUX_PANE") (pair (Sys getcwd) words))))))))
+
+; The unit separator, between a message's words.
+(def %us (fn (_) ((fn (_ us) (ptr-set! (str->ptr us) 0 31 1) us) (str-make 1))))
+
+; The client's environment as a message's last field: a tab, then its
+; NAME=VALUE entries split by the unit separator.
+(def %environ (fn (_) (Str8 append "\t" (Str8 join (%us) (Sys environ)))))
 
 (provide tmux/client tmux-new tmux-attach tmux-ask tmux-command)
