@@ -104,10 +104,10 @@ the same keys and files.
 ### a command of tmux's that x-tmux does not run reads
 
 ```tmux
-(write (command-read "run-shell -b 'echo hi'"))
+(write (command-read "display-popup -E 'echo hi'"))
 ```
 ---
-    (#t ((1 "run-shell" #f ("-b" "echo hi"))))
+    (#t ((1 "display-popup" #f ("-E" "echo hi"))))
 
 ### a key's commands: one word read as a line, or words split by ;
 

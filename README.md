@@ -362,7 +362,10 @@ format over the style of its part.
 A format is tmux's: `#{NAME}`; `#{?COND,A,B}`; `#{==:A,B}`, `!=`, `<`,
 `>`, `<=`, `>=`, `||` and `&&`; `#{=N:X}` and `#{=-N:X}` cut to N
 characters; `#{l:X}`, `#{b:X}` and `#{d:X}`; the letters `#H #h #D #P
-#T #S #I #W #F`; `##`, `#,` and `#}`.  `#(COMMAND)` is empty.  The
+#T #S #I #W #F`; `##`, `#,` and `#}`; `#(COMMAND)`, the last line COMMAND
+wrote, run with `sh -c` the first time it is asked for and again a
+second after it ends, empty until it has written one and from the
+shell, as tmux has it.  The
 names: session_name, session_windows, session_attached,
 session_created; window_index, window_name, window_flags,
 window_active, window_last_flag, window_zoomed_flag, window_panes,
@@ -407,6 +410,9 @@ PATH`.  Those that serve scripts:
     capture-pane [-aCeJNpq] [-S START] [-E END] [-t PANE]
     pipe-pane [-IOo] [-t PANE] [COMMAND]
     wait-for [-L | -S | -U] CHANNEL
+    run-shell, run [-bCE] [-c DIRECTORY] [-t PANE] [COMMAND]
+    if-shell, if [-bF] [-t PANE] TEST COMMAND [COMMAND]
+    set-window-option, setw [-gqu] NAME [VALUE]
 
 A target is tmux's: `SESSION:WINDOW.PANE`, each part left out for the
 current one; `%N` a pane by its id; a session by its name or the
@@ -439,7 +445,18 @@ given to the next to wait; kill-server lets every waiter go.  pipe-pane
 runs COMMAND with `sh -c`, the pane's output to its standard input
 (-O), its standard output to the pane (-I), or both; no COMMAND closes
 the pane's pipe, -o only opens one when there is none, and
-`#{pane_pipe}` says whether one is open.
+`#{pane_pipe}` says whether one is open.  run-shell runs COMMAND with
+`sh -c` in the shell's directory or -c's, its standard error dropped
+unless -E: its output, then `'COMMAND' returned N` or `terminated by
+signal N`, printed for the shell, which gets its status, or shown over
+the pane from a key or with -t; -b runs it without waiting, showing what
+it wrote over the pane, and -C runs COMMAND as tmux commands.  if-shell
+runs the first COMMAND when TEST succeeds, else the second; with -F
+TEST is a format, true when not empty and not 0.  A file's run-shell or
+if-shell is waited for before its next line, the server serving
+clients meanwhile, so a command that calls back into it runs.
+set-window-option is set-option's; there is no run-shell -d.  A
+run-shell's output replaces what a view shows, where tmux adds to it.
 
 Each may be led by `-L NAME` or `-S PATH` for the server's socket,
 `$TMUX_TMPDIR/x-tmux-UID/NAME` (`/tmp` when `TMUX_TMPDIR` is not set,
@@ -494,7 +511,8 @@ pane exiting and
 bindings and errors, and source-file; then commands from a shell, run
 against x-tmux and against tmux on a socket of its own, their output,
 messages, status and send-keys' bytes the same, and capture-pane,
-wait-for and pipe-pane's.
+wait-for, pipe-pane, run-shell, if-shell and setw's; a file's #() and
+run-shell calling back into the server.
 
 ## Licence
 

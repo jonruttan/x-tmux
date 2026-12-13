@@ -18,7 +18,7 @@ display-message -p gives for the same format and values.
 ---
     ("[abcdef] 0:sh*" "[]#X")
 
-### ## #, and #} for # , and }, a #[style] kept, and a #(command) empty
+### ## #, and #} for # , and }, a #[style] kept, and a #(command) empty when the lookup has none
 
 ```tmux
 (def look (fn (_ n) ()))
@@ -27,6 +27,21 @@ display-message -p gives for the same format and values.
 ```
 ---
     ("a#b,c}d" "#[fg=red]xy" "a" "a")
+
+### a #(command) asked for by "(" and the command, its formats expanded first, its ( ) nested, and one not closed ending the text
+
+```tmux
+(def look
+  (fn (_ n)
+    (match
+      ((str=? n "session_name") "work")
+      ((if (< 0 (Str8 length n)) (str=? (Str8 sub 0 1 n) "(") #f) (Str8 append "<" n ">"))
+      (#t ()))))
+(write (list (format-expand "a#(echo #{session_name})b" look) (format-expand "#(echo $(date) (x))|" look)
+             (format-expand "a#(echo" look)))
+```
+---
+    ("a<(echo work>b" "<(echo $(date) (x)>|" "a")
 
 ## conditions
 

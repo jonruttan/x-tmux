@@ -80,13 +80,16 @@
 #             command after it: its prefix, bind and bind
 #             -n, a block over lines; source-file from the prompt, a file
 #             not there refused, one that does not read shown and not run;
-#             each line's error at start shown over the first pane
+#             each line's error at start shown over the first pane; a
+#             file's #() in status-right, a run-shell calling back into
+#             the server, if-shell's choice, and run-shell from the prompt
 #   shell     commands from a shell, run against x-tmux and against tmux
 #             on a socket of its own, their output and status the same:
 #             has-session, display -p, targets, split-window, new-window
 #             and select-layout -t, list-windows and list-panes in their
 #             forms, show-options, rename-session, send-keys' bytes,
-#             kill-session, capture-pane, wait-for and pipe-pane, the
+#             kill-session, capture-pane, wait-for, pipe-pane,
+#             run-shell, if-shell, #() and setw, the
 #             buffers' set-buffer, list-buffers, delete-buffer and
 #             paste-buffer -b, and the errors of each
 #
@@ -124,6 +127,10 @@ fx=$(mktemp -d "${TMPDIR:-/tmp}/x-tmux-oracle.XXXXXX")
 echo $$ >"$fx/pid"
 mkdir -p "$fx/bundles"
 ln -s "$BUNDLE" "$fx/bundles/x-tmux"
+# The bundles x-tmux needs (vt), from X_BUNDLE_DIR when the tester gives one.
+for b in ${X_BUNDLE_DIR:+"$X_BUNDLE_DIR"/*}; do
+	[ -f "$b/bundle.xon" ] && [ "$(cd "$b" && pwd -P)" != "$(cd "$BUNDLE" && pwd -P)" ] && ln -s "$b" "$fx/bundles/${b##*/}"
+done
 s=xtmux-oracle-$$
 c=/tmp/xtc$$
 r=xtmux-oracle-sh-$$
@@ -754,6 +761,36 @@ tmux send-keys -t "$s" q
 sleep 1
 tmux send-keys -t "$s" C-d
 wait_for 'BAD 0'
+# a file's shell commands: #() in status-right, tmux's last line, a
+# command whose run-shell calls back into the server reading the file,
+# if-shell's choice, and a run-shell's output with no session dropped
+cat >"$c/jobs.conf" <<EOF
+set -g status-right '[#(echo HELLO; echo SECOND)]#(exit 4)'
+run-shell "$X -l tmux -- -L oracle set -g status-left 'back '"
+if-shell 'test 1 = 1' 'bind r renamew yes' 'bind r renamew no'
+run-shell 'echo dropped; exit 2'
+EOF
+tmux send-keys -t "$s" "clear; $X -l tmux -- -L oracle -f $c/jobs.conf new; echo JOBS \$?" Enter
+# the call-back boots a client of its own, and if-shell's line waits for it
+wait_for 'back 0:'
+wait_for '[SECOND]'
+sleep 1
+check "config -- #() the last line its command wrote, a run-shell calling back, none of it shown" \
+	"$(screen | tail -1 | grep -c "^back 0:$W\* .*\[SECOND\]$") $(screen | grep -c dropped)" "1 0"
+tmux send-keys -t "$s" C-b r
+wait_for '0:yes*'
+check "config -- if-shell's command for a command that succeeds" "$(screen | grep -c '0:yes\*')" "1"
+tmux send-keys -t "$s" C-b :
+sleep 1
+tmux send-keys -t "$s" -l "run-shell 'echo inside; exit 5'"
+tmux send-keys -t "$s" Enter
+wait_for "returned 5"
+check "config -- run-shell from the prompt shown over the pane, its status after its output" \
+	"$(row 1 | sed 's/ *\[0\/0\]$//')|$(row 2)" "inside|'echo inside; exit 5' returned 5"
+tmux send-keys -t "$s" q
+sleep 1
+tmux send-keys -t "$s" C-d
+wait_for 'JOBS 0'
 
 
 # shell
@@ -873,6 +910,20 @@ piped() {
 	said $1 pipe-pane -t cap:7 true
 }
 both "pipe-pane's output to a command, -o, closing, -I and a window not there" piped
+shelled() {
+	said $1 run-shell 'echo hi; echo two; exit 3'; said $1 run-shell 'echo s; kill -9 $$'
+	said $1 run-shell 'printf abc'; said $1 run-shell -E 'echo e >&2'; said $1 run-shell 'echo e >&2'
+	said $1 run-shell -C 'display -p -t work from-c'; said $1 run-shell -C nosuch; said $1 run-shell
+	said $1 run-shell -t work 'echo #{session_name}' \; display -p -t work after
+	said $1 run-shell pwd; said $1 run-shell -c /usr pwd
+	said $1 run-shell 'echo "[$TMUX_PANE]"; test -n "$TMUX" && echo has'
+	said $1 if-shell true 'display -p yes' 'display -p no'; said $1 if-shell 'exit 7' 'display -p yes' 'display -p no'
+	said $1 if-shell false 'display -p yes'; said $1 if-shell -F -t work '#{==:#{session_name},work}' 'display -p eq' 'display -p ne'
+	said $1 if-shell -F 0 'display -p yes' 'display -p no'; said $1 if-shell true nosuch; said $1 if-shell true
+	said $1 display -p -t work 'a#(echo hi)b'
+	said $1 setw -g mode-keys vi; said $1 show -gw mode-keys; said $1 set-window-option -g mode-keys emacs
+}
+both "run-shell's output and status, -C, -E, -c; if-shell's choice, -F; #() from the shell; setw" shelled
 buffered() {
 	said $1 deleteb
 	said $1 setb one; said $1 setb -b named "a named"; said $1 setb "two

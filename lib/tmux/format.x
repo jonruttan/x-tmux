@@ -26,7 +26,9 @@
 ;                      I window index, W window name, F window flags
 ;   ## #, #}           # , and }
 ;   #[STYLE]           kept as it is, for the status line to read
-;   #(COMMAND)         empty: no command is run
+;   #(COMMAND)         what LOOKUP answers for "(" and COMMAND expanded,
+;                      the last line the command wrote as tmux shows it;
+;                      empty when it answers nil.  ( ) inside it nest
 ;
 ; A value comes from LOOKUP, (fn (_ name)) answering a string or nil.
 ; format-time writes the strftime conversions in a text, as tmux writes
@@ -65,6 +67,16 @@
       ((= b 35) (self s (+ i 2) depth))
       ((= b 125) (if (= depth 0) i (self s (+ i 1) (- depth 1))))
       (#t (self s (+ i 1) depth)))))
+; Where the ) closing a #( opened before I is, nested ( ) counted; -1
+; when there is none.
+(def %paren
+  (fn (self s i depth)
+    (def b (%at s i))
+    (match
+      ((<= (%blen s) i) -1)
+      ((= b 40) (self s (+ i 1) (+ depth 1)))
+      ((= b 41) (if (= depth 0) i (self s (+ i 1) (- depth 1))))
+      (#t (self s (+ i 1) depth)))))
 ; Where the byte B closing what opened before I is, or -1.
 (def %find (fn (self s i b) (match ((<= (%blen s) i) -1) ((= (%at s i) b) i) (#t (self s (+ i 1) b)))))
 
@@ -89,7 +101,13 @@
                        (self (+ j 1) (+ j 1) (pair (%expr (%bsub text (+ i 2) (- j (+ i 2))) lookup) (held)))))
                    (%close text (+ i 2) 0)))
                 ((= c 91) ((fn (_ j) (if (< j 0) (self n i acc) (self (+ j 1) i acc))) (%find text i 93)))
-                ((= c 40) ((fn (_ j) (if (< j 0) (self n i acc) (self (+ j 1) (+ j 1) (held)))) (%find text i 41)))
+                ((= c 40)
+                  ((fn (_ j)
+                     (if (< j 0) (Str8 join "" (List reverse (held)))
+                       (self (+ j 1) (+ j 1)
+                         (pair (%value (Str8 append "(" (format-expand (%bsub text (+ i 2) (- j (+ i 2))) lookup)) lookup)
+                           (held)))))
+                   (%paren text (+ i 2) 0)))
                 ((not (null? (Assoc find c %letters)))
                   (self (+ i 2) (+ i 2) (pair (%value (rest (Assoc find c %letters)) lookup) (held))))
                 ((<= n (+ i 1)) (Str8 join "" (List reverse (held))))
