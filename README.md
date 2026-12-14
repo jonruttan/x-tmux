@@ -421,6 +421,10 @@ PATH`.  Those that serve scripts:
     show-environment, showenv [-ghs] [-t SESSION] [NAME]
     set-hook [-agpRuw] [-t TARGET] HOOK[INDEX] [COMMAND]
     show-hooks [-gpw] [-t TARGET] [HOOK[INDEX]]
+    break-pane, breakp [-d] [-n NAME] [-s PANE] [-t SESSION:INDEX]
+    join-pane, joinp, move-pane, movep [-dhv] [-s PANE] [-t PANE]
+    swap-window, swapw [-d] [-s WINDOW] [-t WINDOW]
+    move-window, movew [-adkr] [-s WINDOW] [-t SESSION:INDEX]
 
 A target is tmux's: `SESSION:WINDOW.PANE`, each part left out for the
 current one; `%N` a pane by its id; a session by its name or the
@@ -487,6 +491,20 @@ client-detached as tmux sets them off; tmux's other hooks may be set,
 and never go off.  show-hooks writes each command back as tmux does,
 and with -w the window and pane hooks.  Hooks are one table: -g, -w, -p
 and a target set the same, and show-hooks without -g shows them all.
+break-pane makes a pane a window of its own, at INDEX or the lowest free
+number, a pane alone in its window taking the window with it;
+join-pane and move-pane split PANE, below it or with -h right of it,
+for the -s pane; swap-window puts two windows each at the other's
+number, the current number kept or with -d the current window
+followed; move-window puts a window at INDEX, with -a after it and the
+windows there moved up, with -k the window there killed, and -r
+numbers a session's windows again from 0.  Each works within a session
+and across them, the window or pane made current unless -d, and
+refuses as tmux refuses: `index in use: N`, `same index: N`, `source
+and target panes must be different`.  join-pane has no -b or -l, and
+swap-window sets off window-unlinked and window-linked, which tmux's
+does not.
+
 A hook's commands run in the session's current window and pane, where
 tmux runs an after-NAME's at its command's target: after new-window,
 `#{window_index}` is the shown window's, not the new one's.
@@ -546,7 +564,8 @@ bindings and errors, and source-file; then commands from a shell, run
 against x-tmux and against tmux on a socket of its own, their output,
 messages, status and send-keys' bytes the same, and capture-pane,
 wait-for, pipe-pane, run-shell, if-shell and setw's, set-environment,
-show-environment, set-hook, show-hooks and the hooks going off; a file's
+show-environment, set-hook, show-hooks and the hooks going off,
+swap-window, move-window, break-pane and join-pane; a file's
 #() and run-shell calling back into the server.
 
 ## Licence

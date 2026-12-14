@@ -74,14 +74,14 @@
 ; of its flags, those of its flags that take a value, and how few and how
 ; many arguments it takes, -1 for no limit.
 (def %commands
-  (lit (("bind-key" "nr" "NT" 1 -1) ("capture-pane" "aCeJNpq" "ESt" 0 0) ("choose-buffer" "NrZ" "FfO" 0 1)
+  (lit (("bind-key" "nr" "NT" 1 -1) ("break-pane" "d" "nst" 0 0) ("capture-pane" "aCeJNpq" "ESt" 0 0) ("choose-buffer" "NrZ" "FfO" 0 1)
         ("command-prompt" "" "Ip" 0 1) ("confirm-before" "" "p" 1 1)
         ("copy-mode" "eu" "" 0 0) ("delete-buffer" "" "b" 0 0) ("detach-client" "" "" 0 0)
         ("display-message" "aCIlNpv" "cdFt" 0 1)
-        ("display-panes" "" "" 0 0) ("has-session" "" "t" 0 0) ("if-shell" "bF" "t" 2 3)
+        ("display-panes" "" "" 0 0) ("has-session" "" "t" 0 0) ("if-shell" "bF" "t" 2 3) ("join-pane" "dhv" "st" 0 0)
         ("kill-pane" "" "t" 0 0) ("kill-session" "" "t" 0 0) ("kill-window" "" "t" 0 0)
         ("last-pane" "" "" 0 0) ("last-window" "" "" 0 0) ("list-buffers" "r" "FfO" 0 0) ("list-panes" "as" "Fft" 0 0)
-        ("list-windows" "a" "Fft" 0 0) ("new-window" "d" "nt" 0 0)
+        ("list-windows" "a" "Fft" 0 0) ("move-pane" "dhv" "st" 0 0) ("move-window" "adkr" "st" 0 0) ("new-window" "d" "nt" 0 0)
         ("next-layout" "" "" 0 0) ("next-window" "" "" 0 0) ("paste-buffer" "p" "b" 0 0)
         ("pipe-pane" "IOo" "t" 0 1) ("previous-layout" "" "" 0 0) ("previous-window" "" "" 0 0)
         ("rename-session" "" "t" 1 1)
@@ -92,7 +92,7 @@
         ("set-option" "gqsuw" "" 1 2) ("set-window-option" "gqu" "" 1 2)
         ("show-environment" "ghs" "t" 0 1) ("show-hooks" "gpw" "t" 0 1)
         ("show-options" "gqsvw" "t" 0 1) ("source-file" "q" "" 1 -1) ("split-window" "hv" "t" 0 0)
-        ("swap-pane" "DU" "" 0 0) ("unbind-key" "anq" "T" 0 1) ("wait-for" "LSU" "" 1 1))))
+        ("swap-pane" "DU" "" 0 0) ("swap-window" "d" "st" 0 0) ("unbind-key" "anq" "T" 0 1) ("wait-for" "LSU" "" 1 1))))
 
 (def %char (fn (_ s i) (Str8 sub i 1 s)))
 (import x/core/doors str-byte-len str-byte-sub str-byte-ref int/ int%)
