@@ -23,7 +23,9 @@
 ;                                      NAME=VALUE ...
 ;                      I input         the keys typed
 ;                      S size          COLS TAB ROWS
+;                      D data          bytes of standard input, none its end
 ;   server to client   O output        bytes for the terminal
+;                      R read          standard input asked for, sent as D
 ;                      X exit          STATUS TAB LINES: printed as the client
 ;                                      leaves with the status
 ;

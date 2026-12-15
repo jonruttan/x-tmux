@@ -94,7 +94,9 @@
 #             off, swap-window, move-window, break-pane and join-pane
 #             within and across sessions, the buffers' set-buffer,
 #             list-buffers, delete-buffer and
-#             paste-buffer -b, and the errors of each
+#             paste-buffer -b, show-buffer, save-buffer and load-buffer
+#             with files and the shell's own input and output,
+#             clear-history, and the errors of each
 #
 # x-tmux runs from a shell in a tmux pane, each on a socket of its own, -f
 # /dev/null keeping the tester's own tmux.conf out of both.
@@ -999,6 +1001,32 @@ lines"; said $1 setb -a -b named "+more"; said $1 setb ""
 	said $1 pasteb -b nosuch
 }
 both "the buffers: set-buffer, list-buffers' forms, renames, delete-buffer and their errors" buffered
+filed() {
+	# one directory for both, so a refusal's path is the same; the files
+	# each writes named for it
+	d=$fx/bufs; mkdir -p $d
+	(
+		cd $d
+		$1 deleteb -b named 2>/dev/null; while $1 deleteb 2>/dev/null; do :; done
+		said $1 showb; said $1 saveb none.$1; said $1 showb -b nope; said $1 saveb -b nope none.$1; ls none.$1 2>/dev/null
+		$1 setb one; $1 setb -b named 'a named'; $1 setb "$(printf 'two\nlines\ttab\033esc')"
+		said $1 showb | od -c; said $1 showb -b named; echo
+		said $1 saveb out.$1; od -c out.$1; said $1 saveb -b named out2.$1; said $1 saveb -a -b named out2.$1; cat out2.$1; echo
+		said $1 saveb /nonexistent/dir/x; said $1 saveb; said $1 saveb a b; said $1 saveb - | od -c
+		mkdir -p sub; (cd sub && said $1 saveb -b named rel.$1); ls sub | grep -c "^rel.$1\$"
+		said $1 saveb -b named "f-#{session_name}.$1"; ls | grep -c "^f-.*\.$1\$"
+		printf 'from file\n' >in1; said $1 loadb in1; said $1 showb; said $1 loadb -b lb in1; said $1 showb -b lb
+		said $1 loadb nofile; said $1 loadb; printf 'piped\nin' | $1 loadb -; echo "rc $?"; said $1 showb; echo
+		printf 'named pipe' | $1 loadb -b named -; echo "rc $?"; said $1 showb -b named; echo
+		: >empty; said $1 loadb empty; said $1 showb; echo; said $1 lsb -F '#{buffer_name}:#{buffer_size}'
+		$1 deleteb -b named; $1 deleteb -b lb; while $1 deleteb 2>/dev/null; do :; done
+	)
+	$1 send -t cap 'seq 1 100; clear' Enter
+	sleep 2
+	said $1 display -p -t cap '#{==:#{history_size},0}'; said $1 clearhist -t cap; said $1 display -p -t cap '#{history_size}'
+	said $1 clearhist -H -t cap; said $1 clearhist -t nope; said $1 clearhist x
+}
+both "show-buffer, save-buffer to a file, -a, - and a format, load-buffer from a file and from standard input, clear-history, and their refusals" filed
 moved() {
 	ws() { sleep 1; $1 lsw -t "$2" -F '#I:#W:#{window_panes}#{?window_active,*,}' | tr '\n' ' '; echo; }
 	$1 new -d -s mv $(sized $1); $1 renamew -t mv:0 a; $1 neww -d -t mv: -n b; $1 neww -d -t mv: -n c; $1 neww -d -t mv:5 -n f

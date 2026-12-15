@@ -100,7 +100,7 @@
 ; libc's doors, looked up as the server starts: a handle is a fact of the
 ; process, and a state image is written by another
 (def %c-read ()) (def %c-write ()) (def %c-waitpid ()) (def %c-kill ()) (def %c-memcpy ())
-(def %c-tcgetpgrp ()) (def %c-strcmp ()) (def %c-time ()) (def %c-ctime ())
+(def %c-tcgetpgrp ()) (def %c-strcmp ()) (def %c-time ()) (def %c-ctime ()) (def %c-strerror ())
 (def %resolve!
   (fn (_)
     (def lib (ffi-dlopen () 1))
@@ -113,6 +113,7 @@
     (set! %c-strcmp (ffi-dlsym lib "strcmp"))
     (set! %c-time (ffi-dlsym lib "time"))
     (set! %c-ctime (ffi-dlsym lib "ctime"))
+    (set! %c-strerror (ffi-dlsym lib "strerror"))
     (def buf (str-make 256))
     (ptr-call (ffi-dlsym lib "gethostname") (str->ptr buf) 255)
     (set! %host ((fn (self i) (if (= (ptr-ref (str->ptr buf) i 1) 0) (Str8 sub 0 i buf) (self (+ i 1)))) 0))
@@ -1682,6 +1683,12 @@
                 (List filter (fn (_ b) (if (on? "f") (format-true? (%buffer-expand (command-flag flags "f") b)) #t))
                   (paste-sorted %paste (if (null? order) (lit creation) order) (on? "r")))))))
          (if (on? "O") (%sort-order (command-flag flags "O")) ())))
+      ((is? "show-buffer") (%save-buffer "-" (command-flag flags "b") #f))
+      ((is? "save-buffer") (%save-buffer (%path (first args)) (command-flag flags "b") (on? "a")))
+      ((is? "load-buffer") (%load-buffer (%path (first args)) (command-flag flags "b")))
+      ((is? "clear-history")
+        ; ED 3, which clears a screen's history
+        (pane! (fn (_ id wi) ((fn (_ clear) (vt-feed! (%pane-screen (%pane id)) (ptr->int (str->ptr clear)) (str-byte-len clear))) (%esc "[3J")))))
       ((is? "delete-buffer")
         ((fn (_ name)
            (def b (if (null? name) (paste-top %paste) (paste-named %paste name)))
@@ -3059,12 +3066,14 @@
 
 ; --- commands from the shell ------------------------------------------------
 
-; Whether the command running came from the shell, and the lines it has
-; for the shell's standard output, the latest first.
+; Whether the command running came from the shell, and what it has for
+; the shell's standard output, the latest first: a line, or (BYTES) for
+; bytes written as they are, with no newline after.
 (def %asked #f)
 (def %asker ())   ; the client the command running came from, or nil
 (def %said ())
 (def %said! (fn (_ line) (set! %said (pair line %said))))
+(def %said-bytes! (fn (_ bytes) (set! %said (pair (list bytes) %said))))
 
 ; list-windows' and list-panes' lines, tmux's.
 (def %list-windows-format
@@ -3321,7 +3330,8 @@
 (def %tell!
   (fn (_ c)
     (unless (if (null? %said) #t (not (%live? c)))
-      (proto-send-text! (proto-fd c) 79 (Str8 append (Str8 join "\n" (List reverse %said)) "\n")))
+      (proto-send-text! (proto-fd c) 79
+        (Str8 join "" (List map (fn (_ s) (if (str? s) (Str8 append s "\n") (first s))) (List reverse %said)))))
     (set! %said ())))
 
 ; --- wait-for's channels ----------------------------------------------------
@@ -3590,6 +3600,114 @@
       (list (pair "hook_window" (Str8 append "@" (%num (List ref 10 w)))) (pair "hook_window_name" (List ref 3 w))))))
 (def %pane-hook (fn (_ w id) (pair (pair "hook_pane" (Str8 append "%" (%num id))) (%window-hook w))))
 
+; --- buffers and files -------------------------------------------------------
+
+; PATH as save-buffer and load-buffer find it: as it is when it starts at
+; the root, else in the directory of the shell that asked, or the
+; session's.
+(def %file-path
+  (fn (_ path)
+    (if (%prefix? "/" path) path
+      ((fn (_ dir) (if (null? dir) path (Str8 append dir "/" path)))
+       (match (%asked (%of %asker %cwds)) ((null? %current) ()) (#t %cwd))))))
+
+; TEXT, a path as save-buffer and load-buffer are given one: a format,
+; but for `-`.
+(def %path
+  (fn (_ text)
+    (match ((str=? text "-") text) ((null? %current) (format-expand text (%look () ()))) (#t (%format text)))))
+
+; What went wrong with PATH, as tmux says it: strerror's text for the
+; errno behind R, a call's answer, and the path.
+(def %file-wrong (fn (_ r path) (Str8 append (ptr->str (ptr-call %c-strerror (Err errno-of r))) ": " path)))
+
+; BYTES written to the file at PATH, after what it holds when APPEND:
+; nil, or what went wrong.
+(def %file-write
+  (fn (_ path bytes append)
+    (def fd (File open path (list (lit wronly) (lit creat) (if append (lit append) (lit trunc))) 438))
+    (if (< fd 0) (%file-wrong fd path)
+      ((fn (self at)
+         (if (= at (str-byte-len bytes)) (do (File close fd) ())
+           ((fn (_ k) (if (< k 1) ((fn (_ wrong) (File close fd) wrong) (%file-wrong k path)) (self (+ at k))))
+            (%int (ptr-call %c-write fd (int->ptr (+ (ptr->int (str->ptr bytes)) at)) (- (str-byte-len bytes) at))))))
+       0))))
+
+; The bytes of the file at PATH: (#t . BYTES), or what went wrong.
+(def %file-read
+  (fn (_ path)
+    (def fd (File open path (lit rdonly)))
+    (if (< fd 0) (%file-wrong fd path)
+      ((fn (self chunks)
+         ((fn (_ got)
+            (match
+              ((< 0 got) (self (pair (proto-text (ptr->int (str->ptr %buf)) got) chunks)))
+              ((= got 0) (do (File close fd) (pair #t (Str8 join "" (List reverse chunks)))))
+              (#t ((fn (_ wrong) (File close fd) wrong) (%file-wrong got path)))))
+          (%int (ptr-call %c-read fd (str->ptr %buf) 4096))))
+       ()))))
+
+; The shells asked for their standard input, each (CLIENT CHUNKS THEN):
+; CHUNKS what it has sent, the latest first, and THEN, (fn (_ bytes)),
+; run with all of it once it ends.
+(def %stdins ())
+
+; A client's standard input: N bytes at P more of it, none its end.
+(def %stdin-heard!
+  (fn (_ c p n)
+    (def w (List find (fn (_ x) (eq? (first x) c)) %stdins))
+    (unless (null? w)
+      (if (< 0 n)
+        (set! %stdins (List map (fn (_ x) (if (eq? x w) (list c (pair (proto-text p n) (List ref 1 w)) (List ref 2 w)) x)) %stdins))
+        (do (set! %stdins (%without c %stdins))
+            ((List ref 2 w) (Str8 join "" (List reverse (List ref 1 w)))))))))
+
+; BYTES made the buffer NAME, or the newest when nil; none when there are
+; no bytes.  Answers nil, or tmux's message.
+(def %load!
+  (fn (_ bytes name)
+    (match
+      ((= (str-byte-len bytes) 0) ())
+      ((null? name) (do (%keep! bytes #f) ()))
+      (#t ((fn (_ r) (if (null? (rest r)) (do (%paste-set! (first r)) ()) (rest r)))
+           (paste-set %paste bytes name %buffer-limit (Sys now)))))))
+
+; load-buffer, as tmux runs it: the file at PATH, a format, made the
+; buffer NAME; `-` the standard input of the shell that asked, the run
+; parked until it has all come.
+(def %load-buffer
+  (fn (_ path name)
+    (match
+      ((not (str=? path "-")) ((fn (_ r) (if (str? r) r (%load! (rest r) name))) (%file-read (%file-path path))))
+      ((not %asked) "Bad file descriptor: -")
+      (#t
+        ((fn (_ c)
+           (list (lit job)
+             (fn (_ run)
+               (set! %stdins
+                 (pair (list c ()
+                         (fn (_ bytes)
+                           (set! %due (List append %due (list (list (first run) (List ref 1 run) (pair (fn (_) (%load! bytes name)) (List ref 2 run)) (List ref 3 run)))))))
+                   %stdins))
+               (proto-send-text! (proto-fd c) 82 "")
+               ())))
+         %asker)))))
+
+; show-buffer and save-buffer, as tmux runs them: buffer NAME's bytes, the
+; newest's when nil, written as they are to the file at PATH, a format,
+; after what it holds when APPEND; `-`, or show-buffer, to the shell that
+; asked, or shown over the pane without one.
+(def %save-buffer
+  (fn (_ path name append)
+    (def b (if (null? name) (paste-top %paste) (paste-named %paste name)))
+    (match
+      ((if (null? b) (not (null? name)) #f) (Str8 append "no buffer " name))
+      ((null? b) "no buffers")
+      ((not (str=? path "-")) (%file-write (%file-path path) (paste-data b) append))
+      (%asked (do (%said-bytes! (paste-data b)) ()))
+      ((null? %current) ())
+      (#t (do (%show-lines! (Str8 split "\n" (paste-data b))) ())))))
+
 ; --- run-shell and if-shell ---------------------------------------------
 
 ; TEXT read as commands, to run in the place of the command that gave it:
@@ -3707,7 +3825,8 @@
       (do (File close (proto-fd c))
           (set! %conns (List filter (fn (_ x) (not (eq? x c))) %conns))
           (set! %cwds (%without c %cwds))
-          (set! %statuses (%without c %statuses))))))
+          (set! %statuses (%without c %statuses))
+          (set! %stdins (%without c %stdins))))))
 (def %live? (fn (_ c) (not (null? (List find (fn (_ x) (eq? x c)) %conns)))))
 
 ; The session C is attached to, or nil.
@@ -3824,6 +3943,7 @@
         ((= type 76) (%list c))
         ((= type 75) (%kill! c))
         ((= type 67) (%shell-command! c (proto-text p n)))
+        ((= type 68) (%stdin-heard! c p n))
         (#t
           ((fn (_ s)
              (unless (null? s)

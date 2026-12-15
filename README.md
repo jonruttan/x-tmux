@@ -225,6 +225,22 @@ and a delete take the newest automatic buffer.
     set-buffer [-a] [-b NAME] [-n NEW] [DATA]
     paste-buffer [-p] [-b NAME]
     choose-buffer [-NrZ] [-F FORMAT] [-f FILTER] [-O ORDER] [TEMPLATE]
+    show-buffer, showb [-b NAME]
+    save-buffer, saveb [-a] [-b NAME] PATH
+    load-buffer, loadb [-b NAME] PATH
+    clear-history, clearhist [-H] [-t PANE]
+
+`show-buffer` writes a buffer's bytes as they are, with no newline
+after, to the shell that asked, or from a key over the pane.
+`save-buffer` writes them to PATH, a format, `-a` after what the file
+holds, and `load-buffer` makes PATH's bytes a buffer, an empty file
+none; a PATH that does not start at the root is in the directory of the
+shell that asked, or the session's.  `-` is the shell's own standard
+output or input, so `pbpaste | x-tmux load-buffer -` and `x-tmux
+save-buffer - | pbcopy` work.  A file that does not open is refused as
+tmux refuses it, `No such file or directory: PATH`.  There is no
+load-buffer -w.  `clear-history` lets a pane's history go; -H is taken
+and does nothing more, hyperlinks not being kept.
 
 `list-buffers` writes `NAME: SIZE bytes: "SAMPLE"` for each buffer, the
 newest first, or by `-O name` or `size`; from a key its lines show over
@@ -565,7 +581,8 @@ against x-tmux and against tmux on a socket of its own, their output,
 messages, status and send-keys' bytes the same, and capture-pane,
 wait-for, pipe-pane, run-shell, if-shell and setw's, set-environment,
 show-environment, set-hook, show-hooks and the hooks going off,
-swap-window, move-window, break-pane and join-pane; a file's
+swap-window, move-window, break-pane and join-pane, show-buffer,
+save-buffer, load-buffer and clear-history; a file's
 #() and run-shell calling back into the server.
 
 ## Licence
