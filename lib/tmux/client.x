@@ -80,8 +80,20 @@
           (%answer c))
          (%finish (pair 1 "[lost server]")))))))
 
+; Standard input sent to the server as it is read, 32768 bytes a message
+; at most, and a message of none at its end.
+(def %send-stdin!
+  (fn (_ c)
+    (def buf (str-make 32769))
+    ((fn (self)
+       ((fn (_ got)
+          (if (< 0 got) (do (proto-send! (proto-fd c) 68 (str->ptr buf) got) (self))
+            (proto-send! (proto-fd c) 68 (str->ptr buf) 0)))
+        (%int (ptr-call %c-read 0 (str->ptr buf) 32768)))))))
+
 ; The server's exit message in what C holds, as (STATUS . LINE), or nil;
-; output for the terminal written out.
+; output for the terminal written out, and standard input sent when it
+; is asked for.
 (def %answer
   (fn (_ c)
     (def out (list ()))
@@ -89,6 +101,7 @@
       (fn (_ type p n)
         (match
           ((= type 79) (ptr-call %c-write 1 (int->ptr p) n))
+          ((= type 82) (%send-stdin! c))
           ((= type 88)
             ((fn (_ text)
                (def tab (Str8 index-of "\t" text))
@@ -165,7 +178,7 @@
     (when (if (not detached) (not (Term tty? 0)) #f)
       (do (%write 2 "open terminal failed: not a terminal\n") (Sys exit 1)))
     (def c ((fn (_ c) (if (null? c) (do (%start! path files) (%connect path)) c)) (%connect path)))
-    (def text (Str8 append (%size-text) "\t" (if detached "1" "0") "\t" name "\t" (Sys getcwd) (%environ)))
+    (def text (Str8 append (%size-text) "\t" (if detached "1" "0") "\t" name "\t" (%cwd) (%environ)))
     (match
       ((null? c) (do (%write 2 (Str8 append "error connecting to " path "\n")) 1))
       (detached (%ask c 78 text))
@@ -205,7 +218,19 @@
     (def env (fn (_ name) ((fn (_ v) (if (null? v) "" v)) (Sys getenv name))))
     (if (null? c)
       (do (%write 2 (Str8 append "no server running on " path "\n")) 1)
-      (%ask c 67 (Str8 join us (pair (env "TMUX") (pair (env "TMUX_PANE") (pair (Sys getcwd) words))))))))
+      (%ask c 67 (Str8 join us (pair (env "TMUX") (pair (env "TMUX_PANE") (pair (%cwd) words))))))))
+
+; The directory this runs in, as tmux names it: by PWD when that is the
+; same directory, so a link in the path stays as the shell wrote it.
+(def %cwd
+  (fn (_)
+    (def here (Sys getcwd))
+    (def pwd (Sys getenv "PWD"))
+    (match
+      ((null? pwd) here)
+      ((not (= (Sys chdir pwd) 0)) here)
+      ((str=? (Sys getcwd) here) pwd)
+      (#t (do (Sys chdir here) here)))))
 
 ; The unit separator, between a message's words.
 (def %us (fn (_) ((fn (_ us) (ptr-set! (str->ptr us) 0 31 1) us) (str-make 1))))
