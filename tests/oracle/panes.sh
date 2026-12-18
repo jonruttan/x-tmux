@@ -1044,6 +1044,22 @@ moved() {
 	$1 kill-session -t mv
 }
 both "swap-window, move-window -a -k -r -d, break-pane, join-pane and their refusals, across sessions" moved
+respawned() {
+	seen() { sleep 1; $1 capture-pane -p -t "$2" | sed 's/ *$//' | grep -v '^$'; }
+	mkdir -p $fx/rd; $1 new -d -s rs $(sized $1); $1 splitw -t rs; $1 respawnp -k -t rs:0.1 'echo second; sleep 30'
+	said $1 respawnp -t rs:0.0; said $1 respawnp -t rs:0.1
+	said $1 respawnp -k -t rs:0.0 -c $fx/rd 'pwd; sleep 30'; seen $1 rs:0.0
+	said $1 respawnp -k -t rs:0.0 -e A=1 -e B=2 -e bad 'echo a=$A b=$B; pwd; sleep 30'; seen $1 rs:0.0
+	said $1 respawnp -k -t rs:0.1; seen $1 rs:0.1
+	$1 display -p -t rs:0.0 '#{pane_id} #{pane_index} #{window_panes} #{pane_active}'
+	said $1 respawnp -t nope; said $1 respawnp -k -t rs:0.9
+	said $1 respawnw -t rs:0; said $1 respawnw -k -t rs:0 'echo whole; sleep 30'; seen $1 rs:0
+	$1 lsp -t rs:0 -F '#P #{pane_active} #{pane_width}x#{pane_height}'
+	said $1 respawnw -k -t rs:7; said $1 respawnw -k -t nope:0
+	said $1 switchc -t rs; said $1 switchc -n; said $1 switchc -T prefix; said $1 switchc -c nope; said $1 switchc -x; said $1 switchc a
+	$1 kill-session -t rs
+}
+both "respawn-pane and respawn-window: -k, -c kept, -e, the command kept, their refusals; switch-client with no client" respawned
 listed() {
 	$1 bind -T lt a display hi; $1 bind -T lt 'M-"' display 'q;q'; $1 bind -r -T lt b kill-pane
 	$1 bind -N 'a note' -T lt c 'display one; display two'; $1 bind -n F7 new-window
