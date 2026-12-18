@@ -73,6 +73,8 @@ The prefix is C-b, and after it, as tmux binds its keys:
     #     list the buffers
     =     choose a buffer to paste
     -     delete the newest buffer
+    ?     list the keys bound, with their notes
+    ~     show the server's messages
     C-b   a C-b to the pane
 
 A new window takes the lowest free number and starts its shell where the
@@ -347,6 +349,7 @@ options, with tmux's defaults:
     repeat-time         500, milliseconds a -r key repeats
     history-limit       2000, rows a new pane keeps
     mode-keys           emacs, or vi when VISUAL or EDITOR is vi's
+    message-limit       1000, the server's messages show-messages keeps
     message-style       bg=yellow,fg=black
     status              on, or off: the panes have every row; set
                         status without a value turns it over
@@ -425,6 +428,11 @@ PATH`.  Those that serve scripts:
     list-panes, lsp [-as] [-F FORMAT] [-f FILTER] [-t TARGET]
     send-keys, send [-Hl] [-N COUNT] [-t PANE] KEY ...
     show-options, show [-gqsvw] [NAME]
+    show-window-options, showw [-gv] [NAME]
+    list-keys, lsk [-1aN] [-P PREFIX] [-T TABLE] [KEY]
+    list-commands, lscm [-F FORMAT] [COMMAND]
+    list-clients, lsc [-F FORMAT] [-f FILTER] [-t SESSION]
+    show-messages, showmsgs
     split-window [-hv] [-t PANE], new-window [-d] [-n NAME] [-t SESSION:INDEX],
     select-layout [-np] [-t PANE] [LAYOUT], rename-window [-t WINDOW] NAME
     capture-pane [-aCeJNpq] [-S START] [-E END] [-t PANE]
@@ -521,6 +529,32 @@ and target panes must be different`.  join-pane has no -b or -l, and
 swap-window sets off window-unlinked and window-linked, which tmux's
 does not.
 
+list-keys writes each binding as the bind-key that makes it, the tables
+in name order and each table's keys in tmux's order of them, the table
+and key padded to the widest and `-r` marked when one repeats; -1 the
+first alone, KEY its binding alone.  With -N it writes the bindings with
+a note, each led by the prefix key or -P's text, -a adding those with
+none by their commands; every binding x-tmux makes has tmux's note.  The
+tables are x-tmux's: prefix, root and those bind -T makes; copy mode's
+keys are not a table, and there is no -F, -O or -r.  list-commands writes
+`NAME (ALIAS) USAGE` for each command x-tmux runs, its usage tmux's with
+only the flags x-tmux takes; -F's format has `command_list_name`,
+`command_list_alias` and `command_list_usage`.  list-clients writes
+tmux's `NAME: SESSION [WIDTHxHEIGHT TERM] (FLAGS)` for each client
+attached, the name its terminal's, or `client-PID` for one with none,
+the flags `attached,focused` and `UTF-8` when its locale is; the
+`client_*` formats are those, `client_tty`, `client_pid`, `client_utf8`,
+`client_readonly`, `client_control_mode` and `client_key_table`, with no
+uid, user or terminal type.  show-window-options is show-options -w;
+x-tmux's options are the server's alone, so without -g it prints nothing,
+where tmux prints those set on the window.
+show-messages writes the server's log, the newest first and
+message-limit's kept, each `HH:MM: ` and what tmux logs: each command
+run, by the client that sent it, by the key of the attached client's
+that ran it, a prompt's answer by the key that asked, or by none; and
+each message shown or sent back, an error to an attached client
+capitalised as its status line shows it.  It has no -J, -T or -t.
+
 A hook's commands run in the session's current window and pane, where
 tmux runs an after-NAME's at its command's target: after new-window,
 `#{window_index}` is the shown window's, not the new one's.
@@ -582,7 +616,8 @@ messages, status and send-keys' bytes the same, and capture-pane,
 wait-for, pipe-pane, run-shell, if-shell and setw's, set-environment,
 show-environment, set-hook, show-hooks and the hooks going off,
 swap-window, move-window, break-pane and join-pane, show-buffer,
-save-buffer, load-buffer and clear-history; a file's
+save-buffer, load-buffer and clear-history, list-keys, list-commands,
+list-clients, show-window-options and show-messages; a file's
 #() and run-shell calling back into the server.
 
 ## Licence

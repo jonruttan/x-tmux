@@ -25,20 +25,28 @@
   proto-fields)
 (import tmux/server tmux-serve)
 
-(import x/core/doors str-make str->ptr int->ptr ptr-ref ptr-set! ptr-call str-byte-len ffi-dlopen ffi-dlsym)
+(import x/core/doors str-make str->ptr ptr->str ptr->int int->ptr ptr-ref ptr-set! ptr-call str-byte-len ffi-dlopen ffi-dlsym)
 (import tmux/num tmux-num tmux-int)
 (def %num tmux-num)
 (def %to-int (fn (_ s) (tmux-int s 10)))
 (def %int (fn (_ r) (if (> r 2147483647) (- r 4294967296) r)))
 ; libc, looked up as each command starts: a handle is a fact of the
 ; process, and each key read and each of the server's writes calls these.
-(def %c-write ()) (def %c-read ()) (def %c-recv ())
+(def %c-write ()) (def %c-read ()) (def %c-recv ()) (def %c-ttyname ())
 (def %resolve!
   (fn (_)
     (def lib (ffi-dlopen () 1))
     (set! %c-write (ffi-dlsym lib "write"))
     (set! %c-read (ffi-dlsym lib "read"))
-    (set! %c-recv (ffi-dlsym lib "recv"))))
+    (set! %c-recv (ffi-dlsym lib "recv"))
+    (set! %c-ttyname (ffi-dlsym lib "ttyname"))))
+
+; Who this client is, as tmux's tells its server: the terminal on its
+; standard input, empty for none, and its process id, joined by SEP.
+(def %who
+  (fn (_ sep)
+    (def p (ptr-call %c-ttyname 0))
+    (Str8 append (if (= (ptr->int p) 0) "" (ptr->str p)) sep (%num (Sys getpid)))))
 (def %write (fn (_ fd s) (ptr-call %c-write fd (str->ptr s) (str-byte-len s))))
 (def %esc
   (fn (_ text)
@@ -178,7 +186,7 @@
     (when (if (not detached) (not (Term tty? 0)) #f)
       (do (%write 2 "open terminal failed: not a terminal\n") (Sys exit 1)))
     (def c ((fn (_ c) (if (null? c) (do (%start! path files) (%connect path)) c)) (%connect path)))
-    (def text (Str8 append (%size-text) "\t" (if detached "1" "0") "\t" name "\t" (%cwd) (%environ)))
+    (def text (Str8 append (%size-text) "\t" (if detached "1" "0") "\t" name "\t" (%cwd) "\t" (%who "\t") (%environ)))
     (match
       ((null? c) (do (%write 2 (Str8 append "error connecting to " path "\n")) 1))
       (detached (%ask c 78 text))
@@ -193,8 +201,8 @@
     (def c (%connect path))
     (match
       ((null? c) (do (%write 2 "no sessions\n") 1))
-      ((Term tty? 0) (%show c 65 (Str8 append (%size-text) "\t" name (%environ))))
-      (#t (%ask c 65 (Str8 append "0\t0\t" name (%environ)))))))
+      ((Term tty? 0) (%show c 65 (Str8 append (%size-text) "\t" name "\t" (%who "\t") (%environ))))
+      (#t (%ask c 65 (Str8 append "0\t0\t" name "\t" (%who "\t") (%environ)))))))
 
 ; list-sessions and kill-server: TYPE asked of the server.
 (def tmux-ask
@@ -203,7 +211,7 @@
     (def c (%connect path))
     (if (null? c)
       (do (%write 2 (Str8 append "no server running on " path "\n")) 1)
-      (%ask c type ""))))
+      (%ask c type (%who "\t")))))
 
 ; Any other command, its WORDS sent to the server with TMUX and
 ; TMUX_PANE, which name the pane it is typed in, and the directory it is
@@ -218,7 +226,7 @@
     (def env (fn (_ name) ((fn (_ v) (if (null? v) "" v)) (Sys getenv name))))
     (if (null? c)
       (do (%write 2 (Str8 append "no server running on " path "\n")) 1)
-      (%ask c 67 (Str8 join us (pair (env "TMUX") (pair (env "TMUX_PANE") (pair (%cwd) words))))))))
+      (%ask c 67 (Str8 join us (pair (env "TMUX") (pair (env "TMUX_PANE") (pair (%cwd) (pair (%who us) words)))))))))
 
 ; The directory this runs in, as tmux names it: by PWD when that is the
 ; same directory, so a link in the path stays as the shell wrote it.

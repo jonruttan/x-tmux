@@ -118,3 +118,23 @@ message is the one tmux 3.8 shows on its status line for the same line.
 ```
 ---
     "send-keys -t 0 hello \"two words\" '' 'a\"b' \"x\\$y\" \"semi;colon\" \"a#b\" \"it's\" \"pct%x\" back\\\\slash \\~home \\~ \\; \\$ \\\" \" \" \"\\~a b\" a`c"
+
+### a block as braces, its commands with ; between them and -- dropped, an empty one {  }, and \; between commands for list-keys
+
+```tmux
+(write (list (command-print (List ref 1 (command-parse "command-prompt -I \"#W\" { rename-window -- \"%%\" } ; if -F 1 { display a ; display b } {}")))
+             (command-print-escaped (List ref 1 (command-parse "display a ; display b")))))
+```
+---
+    ("command-prompt -I \"#W\" { rename-window \"%%\" } ; if-shell -F 1 { display-message a ; display-message b } {  }" "display-message a \\; display-message b")
+
+## usage
+
+### tmux's usage with only the flags x-tmux takes, a group's letters kept or the whole group gone, and an alias
+
+```tmux
+(write (list (command-usage "clear-history") (command-usage "list-keys") (command-usage "show-messages")
+             (command-alias "list-keys") (command-alias "kill-server")))
+```
+---
+    ("[-H] [-t target-pane]" "[-1aN] [-P prefix-string][-T key-table] [key]" "" "lsk" ())
