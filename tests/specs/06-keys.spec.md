@@ -64,6 +64,15 @@ the same keys and files.
 ---
     (() () () ())
 
+### keys in the order list-keys lists them: no modifier, M-, C-, C-M-, S-; characters by code, then the named keys
+
+```tmux
+(write (List sort (fn (_ a b) (< (key-order a) (key-order b)))
+         (list "S-Up" "C-M-a" "C-a" "M-a" "Up" "F1" "BSpace" "~" "a" "A" "Space" "Escape" "Tab" "M-Space" "Home" "PPage")))
+```
+---
+    ("Tab" "Escape" "Space" "A" "a" "~" "BSpace" "F1" "Home" "PPage" "Up" "M-Space" "M-a" "C-a" "C-M-a" "S-Up")
+
 ### the bytes send-prefix sends for a key
 
 ```tmux
@@ -85,13 +94,13 @@ the same keys and files.
 
 ## files of commands
 
-### each command and the line it starts on; comments, joined lines and blocks
+### each command and the line it starts on; comments, joined lines and blocks, a block's place among the arguments kept
 
 ```tmux
 (write (command-read "# a comment\nset -g display-time 2000\nbind Q \\\n  display-panes\nbind c { neww\n  renamew x }\nneww; lastp"))
 ```
 ---
-    (#t ((2 "set-option" (("g" . #t)) ("display-time" "2000")) (3 "bind-key" () ("Q" "display-panes")) (5 "bind-key" () ("c" " neww\n  renamew x ")) (7 "new-window" () ()) (7 "last-pane" () ())))
+    (#t ((2 "set-option" (("g" . #t)) ("display-time" "2000")) (3 "bind-key" () ("Q" "display-panes")) (5 "bind-key" () ("c" " neww\n  renamew x ") (1)) (7 "new-window" () ()) (7 "last-pane" () ())))
 
 ### a line that does not read refuses the file, with its line
 

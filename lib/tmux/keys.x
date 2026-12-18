@@ -220,4 +220,47 @@
       ((null? (List find (fn (_ k) (str=? k name)) %named)) (key-text-bytes name))
       (#t ()))))
 
-(provide tmux/keys key-read key-name key-bytes key-text-bytes)
+; --- order ------------------------------------------------------------------
+
+; The keys with no character in tmux's order of them.
+(def %special-order
+  (lit ("Any" "BSpace" "F1" "F2" "F3" "F4" "F5" "F6" "F7" "F8" "F9" "F10" "F11" "F12" "IC" "DC" "Home" "End"
+        "NPage" "PPage" "BTab" "Up" "Down" "Left" "Right")))
+(def %char-codes (lit (("Space" . 32) ("Tab" . 9) ("Enter" . 13) ("Escape" . 27))))
+
+; Where the key NAME, as key-name spells it, comes as tmux orders a
+; table's keys by their codes: with no modifier, then M-, C-, C-M-, S-,
+; M-S-, C-S- and C-M-S-; within each the characters by code point, then
+; the keys with no character.
+(def key-order
+  (fn (_ name)
+    (def n (Str8 length name))
+    ((fn (self at bits)
+       (def led? (fn (_ s) (if (< (+ at 2) n) (str=? (Str8 sub at 2 name) s) #f)))
+       (match
+         ((led? "C-") (self (+ at 2) (| bits 4)))
+         ((led? "M-") (self (+ at 2) (| bits 1)))
+         ((led? "S-") (self (+ at 2) (| bits 8)))
+         (#t (+ (* bits 2097152) (%base-order (Str8 sub at (- n at) name))))))
+     0 0)))
+(def %base-order
+  (fn (_ base)
+    (def code (%named-lookup base %char-codes))
+    (def special ((fn (self ks i) (match ((null? ks) ()) ((str=? (first ks) base) i) (#t (self (rest ks) (+ i 1))))) %special-order 0))
+    (match
+      ((not (null? code)) code)
+      ((not (null? special)) (+ 1114112 special))
+      (#t (%code-point base)))))
+
+; The code point of the UTF-8 character S starts with.
+(def %code-point
+  (fn (_ s)
+    (def p (str->ptr s))
+    (def b (ptr-ref p 0 1))
+    (def len (match ((< b 128) 1) ((< b 224) 2) ((< b 240) 3) (#t 4)))
+    (def lead (match ((= len 1) b) ((= len 2) (& b 31)) ((= len 3) (& b 15)) (#t (& b 7))))
+    ((fn (self i acc) (if (< i (%min len (str-byte-len s))) (self (+ i 1) (+ (* acc 64) (& (ptr-ref p i 1) 63))) acc))
+     1 lead)))
+(def %min (fn (_ a b) (if (< a b) a b)))
+
+(provide tmux/keys key-read key-name key-bytes key-text-bytes key-order)

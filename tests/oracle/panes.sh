@@ -96,7 +96,9 @@
 #             list-buffers, delete-buffer and
 #             paste-buffer -b, show-buffer, save-buffer and load-buffer
 #             with files and the shell's own input and output,
-#             clear-history, and the errors of each
+#             clear-history, list-keys, list-commands, list-clients,
+#             show-window-options and show-messages, and the errors of
+#             each
 #
 # x-tmux runs from a shell in a tmux pane, each on a socket of its own, -f
 # /dev/null keeping the tester's own tmux.conf out of both.
@@ -1042,6 +1044,22 @@ moved() {
 	$1 kill-session -t mv
 }
 both "swap-window, move-window -a -k -r -d, break-pane, join-pane and their refusals, across sessions" moved
+listed() {
+	$1 bind -T lt a display hi; $1 bind -T lt 'M-"' display 'q;q'; $1 bind -r -T lt b kill-pane
+	$1 bind -N 'a note' -T lt c 'display one; display two'; $1 bind -n F7 new-window
+	said $1 lsk -T lt; said $1 lsk -1 -T lt; said $1 lsk -T lt c; said $1 lsk -T root F7
+	said $1 lsk -T nope; said $1 lsk -T lt F12; said $1 lsk -T lt NoSuchKey; said $1 lsk a b
+	said $1 lsk -N -T lt; said $1 lsk -N -a -T lt; said $1 lsk -N -P '> ' -T lt c; said $1 lsk -N -T prefix C-b
+	$1 unbind -a -T lt; $1 unbind -n F7; said $1 lsk -T lt
+	# commands whose flags x-tmux takes all of, so the usage is tmux's whole
+	said $1 lscm clear-history; said $1 lscm bind; said $1 lscm kill-server; said $1 lscm nope; said $1 lscm a b
+	said $1 lscm -F '#{command_list_name}|#{command_list_alias}' show-messages
+	said $1 lsc; said $1 lsc -t nope
+	said $1 showw -g mode-keys; said $1 showw -gv mode-keys; said $1 showw nope; said $1 showw -q x
+	$1 display -p logged >/dev/null; said $1 nosuch
+	$1 showmsgs | sed 's/^[0-9][0-9]:[0-9][0-9]: //; s/^client-[0-9]* //' | head -4; said $1 showmsgs x
+}
+both "list-keys' forms, notes and refusals, list-commands, list-clients, show-window-options, show-messages" listed
 released() {
 	(sleep 1; $1 kill-server) &
 	said $1 wait-for never

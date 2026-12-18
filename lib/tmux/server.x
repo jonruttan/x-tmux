@@ -79,9 +79,9 @@
   copy-incremental copy-matches copy-marked? copy-jump)
 (import tmux/layout layout-new layout-rects layout-borders layout-split layout-remove layout-panes
   layout-resize layout-fit layout-size layout-beside layout-relabel layout-names layout-arrange)
-(import tmux/command command-parse command-read command-list command-words command-matches command-flag
-  command-print)
-(import tmux/keys key-read key-name key-bytes key-text-bytes)
+(import tmux/command command-parse command-read command-list command-arguments command-words command-matches command-flag
+  command-print command-print-escaped command-quote command-find command-listed command-alias command-usage)
+(import tmux/keys key-read key-name key-bytes key-text-bytes key-order)
 (import tmux/proto proto-conn proto-fd proto-send! proto-send-text! proto-fill! proto-each! proto-text
   proto-fields)
 (import tmux/paste paste-empty paste-buffers paste-name paste-data paste-created paste-size paste-named paste-top
@@ -963,6 +963,7 @@
 (def %show!
   (fn (_ text ms)
     (def wait (if (null? ms) (%option "display-time") ms))
+    (unless (null? %client) (%log! (Str8 append (%client-name %client) " message: " text)))
     (set! %message text)
     (set! %until (+ (%micros) (if (= wait 0) 315360000000000 (* 1000 wait))))
     (%draw-status)))
@@ -984,6 +985,7 @@
 (def %ask!
   (fn (_ text yes)
     (set! %message ())
+    (set! %prompt-key %runner)
     (set! %prompt (list text "" 0 yes #f #f () #f #f))
     (%draw-status)))
 
@@ -993,6 +995,7 @@
 (def %ask-for!
   (fn (_ label text yes command)
     (set! %message ())
+    (set! %prompt-key %runner)
     (set! %prompt (list label text (str-byte-len text) yes #t command () #f #f))
     (set! %back -1)
     (set! %choices "")
@@ -1005,6 +1008,7 @@
 (def %ask-in-pane!
   (fn (_ label yes changed one)
     (set! %message ())
+    (set! %prompt-key %runner)
     (set! %prompt (list label "" 0 yes #t #f changed #t one))
     (set! %choices "")
     (set! %touched #t)
@@ -1034,6 +1038,24 @@
 ; COMMANDS run in turn, a command that fails stopping the ones after it,
 ; its message said.
 (def %run-all! (fn (_ commands) (%run-for! () %current commands ())))
+
+; COMMANDS run as KEY's binding, the key known to the message log.
+(def %run-key!
+  (fn (_ key commands)
+    (def was %runner)
+    (set! %runner key)
+    (%run-all! commands)
+    (set! %runner was)))
+
+; The key whose binding asked the question shown; F, its answer, run as
+; that key.
+(def %prompt-key ())
+(def %answered!
+  (fn (_ f)
+    (def was %runner)
+    (set! %runner %prompt-key)
+    (f)
+    (set! %runner was)))
 
 ; TEXT's digits as a number, or nil when it is empty or holds another
 ; character; with SIGNED, a leading - too.
@@ -1249,9 +1271,9 @@
 
 ; --- key tables ---------------------------------------------------------
 
-; The key tables, (TABLE . BINDINGS), each binding (KEY REPEAT COMMANDS),
-; REPEAT whether it was bound with -r, COMMANDS as command-parse reads
-; them; the server's, as its options are.
+; The key tables, (TABLE . BINDINGS), each binding (KEY REPEAT COMMANDS
+; NOTE), REPEAT whether it was bound with -r, COMMANDS as command-parse
+; reads them, NOTE -N's or nil; the server's, as its options are.
 (def %tables ())
 
 ; KEY's binding in TABLE, or nil.
@@ -1266,38 +1288,121 @@
     (set! %tables
       (pair (pair table bindings) (List filter (fn (_ t) (not (str=? (first t) table))) %tables)))))
 
-; KEY in TABLE bound to COMMANDS, repeating or not, or unbound for nil.
+; KEY in TABLE bound to COMMANDS, repeating or not, with NOTE, or unbound
+; for nil.
 (def %bind!
-  (fn (_ table key repeat commands)
+  (fn (_ table key repeat commands note)
     ((fn (_ t)
        (%table! table
-         ((fn (_ others) (if (null? commands) others (List append others (list (list key repeat commands)))))
+         ((fn (_ others) (if (null? commands) others (List append others (list (list key repeat commands note)))))
           (List filter (fn (_ b) (not (str=? (first b) key))) (if (null? t) () (rest t))))))
      (List find (fn (_ t) (str=? (first t) table)) %tables))))
 
-; tmux's bindings of the keys x-tmux has.
+; Whether string A sorts before B, as strcmp sorts them.
+(def %before? (fn (_ a b) (< (%int (ptr-call %c-strcmp (str->ptr a) (str->ptr b))) 0)))
+
+; TEXT padded with spaces to WIDTH characters.
+(def %padded
+  (fn (_ text width) (Str8 append text (Str8 repeat (%max 0 (- width (Str8 length text))) " "))))
+
+; list-keys, as tmux writes it: the bindings of TABLE, or of every table
+; in name order, each table's in tmux's order of its keys, or KEY's
+; alone; with ONCE the first.  Each is a bind-key line, the tables and
+; keys padded to the widest, -r's room kept when one repeats.  With
+; NOTES, the prefix key or START and a space, the key and its note, or
+; with ALL a binding with none its commands.  Answers the lines, or
+; tmux's message.
+(def %list-keys
+  (fn (_ table key once notes all start)
+    (def there? (fn (_ t) (if (str=? (first t) "root") #t (not (null? (rest t))))))
+    (def all-tables (if (List any? (fn (_ t) (str=? (first t) "root")) %tables) %tables (pair (list "root") %tables)))
+    (def known (List sort (fn (_ a b) (%before? (first a) (first b))) (List filter there? all-tables)))
+    (def named (if (null? key) () (key-name key)))
+    (def tables (if (null? table) known (List filter (fn (_ t) (str=? (first t) table)) known)))
+    (def rows
+      (List fold
+        (fn (_ acc t)
+          (List append acc
+            (List map (fn (_ b) (pair (first t) b))
+              (List sort (fn (_ a b) (< (key-order (first a)) (key-order (first b))))
+                (List filter
+                  (fn (_ b) (if (if (null? named) #t (str=? (first b) named)) (if notes (if all #t (not (null? (List ref 3 b)))) #t) #f))
+                  (rest t))))))
+        () tables))
+    (def shown (if (if once (not (null? rows)) #f) (list (first rows)) rows))
+    (def widest (fn (_ f) (List fold (fn (_ m r) (%max m (Str8 length (f r)))) 0 shown)))
+    (match
+      ((if (null? tables) (not (null? table)) #f) (Str8 append "table " table " doesn't exist"))
+      ((if (null? named) (not (null? key)) #f) (Str8 append "invalid key: " key))
+      ((if (null? shown) (not (null? key)) #f) (Str8 append "unknown key: " key))
+      (notes
+        ((fn (_ lead kw)
+           (List map
+             (fn (_ r) (Str8 append lead (%padded (first (rest r)) (+ kw 1))
+                         ((fn (_ note) (if (null? note) (command-print-escaped (List ref 2 (rest r))) note)) (List ref 3 (rest r)))))
+             shown))
+         (Str8 append (if (null? start) (%option "prefix") start) " ")
+         (widest (fn (_ r) (first (rest r))))))
+      (#t
+        ((fn (_ repeat tw kw)
+           (List map
+             (fn (_ r)
+               (Str8 append "bind-key " (if repeat (if (List ref 1 (rest r)) "-r" "  ") "") " -T " (%padded (first r) tw) " "
+                 (%padded (command-quote (first (rest r))) kw) " " (command-print-escaped (List ref 2 (rest r)))))
+             shown))
+         (List any? (fn (_ r) (List ref 1 (rest r))) shown)
+         (widest first)
+         (widest (fn (_ r) (first (rest r)))))))))
+
+; tmux's bindings of the keys x-tmux has, with tmux's notes.
 (def %defaults
   (Str8 join "\n"
-    (list "bind C-b send-prefix" "bind C-o rotate-window" "bind Space next-layout" "bind '\"' split-window"
-      "bind '#' list-buffers" "bind - delete-buffer" "bind = choose-buffer -Z"
-      "bind % split-window -h" "bind & confirm-before -p \"kill-window #W? (y/n)\" kill-window"
-      "bind , command-prompt -I \"#W\" { rename-window -- \"%%\" }"
-      "bind 0 select-window -t :=0" "bind 1 select-window -t :=1" "bind 2 select-window -t :=2"
-      "bind 3 select-window -t :=3" "bind 4 select-window -t :=4" "bind 5 select-window -t :=5"
-      "bind 6 select-window -t :=6" "bind 7 select-window -t :=7" "bind 8 select-window -t :=8"
-      "bind 9 select-window -t :=9" "bind : command-prompt" "bind \; last-pane" "bind [ copy-mode"
-      "bind ] paste-buffer -p" "bind c new-window" "bind d detach-client" "bind l last-window"
-      "bind n next-window" "bind o select-pane -t :.+" "bind p previous-window" "bind q display-panes"
-      "bind x confirm-before -p \"kill-pane #P? (y/n)\" kill-pane" "bind z resize-pane -Z"
-      "bind \\{ swap-pane -U" "bind \\} swap-pane -D" "bind M-1 select-layout even-horizontal"
-      "bind M-2 select-layout even-vertical" "bind M-3 select-layout main-horizontal"
-      "bind M-4 select-layout main-vertical" "bind M-5 select-layout tiled"
-      "bind M-6 select-layout main-horizontal-mirrored" "bind M-7 select-layout main-vertical-mirrored"
-      "bind M-o rotate-window -D" "bind PPage copy-mode -u"
-      "bind -r Up select-pane -U" "bind -r Down select-pane -D" "bind -r Left select-pane -L"
-      "bind -r Right select-pane -R" "bind -r M-Up resize-pane -U 5" "bind -r M-Down resize-pane -D 5"
-      "bind -r M-Left resize-pane -L 5" "bind -r M-Right resize-pane -R 5" "bind -r C-Up resize-pane -U"
-      "bind -r C-Down resize-pane -D" "bind -r C-Left resize-pane -L" "bind -r C-Right resize-pane -R")))
+    (list "bind -N \"Send the prefix key\" C-b send-prefix" "bind -N \"Rotate through the panes\" C-o rotate-window"
+      "bind -N \"Select next layout\" Space next-layout" "bind -N \"Split window vertically\" '\"' split-window"
+      "bind -N \"List all paste buffers\" '#' list-buffers"
+      "bind -N \"Delete the most recent paste buffer\" - delete-buffer"
+      "bind -N \"Choose a paste buffer from a list\" = choose-buffer -Z"
+      "bind -N \"Split window horizontally\" % split-window -h"
+      "bind -N \"Kill current window\" & confirm-before -p \"kill-window #W? (y/n)\" kill-window"
+      "bind -N \"Rename current window\" , command-prompt -I \"#W\" { rename-window -- \"%%\" }"
+      "bind -N \"Select window 0\" 0 select-window -t :=0" "bind -N \"Select window 1\" 1 select-window -t :=1"
+      "bind -N \"Select window 2\" 2 select-window -t :=2" "bind -N \"Select window 3\" 3 select-window -t :=3"
+      "bind -N \"Select window 4\" 4 select-window -t :=4" "bind -N \"Select window 5\" 5 select-window -t :=5"
+      "bind -N \"Select window 6\" 6 select-window -t :=6" "bind -N \"Select window 7\" 7 select-window -t :=7"
+      "bind -N \"Select window 8\" 8 select-window -t :=8" "bind -N \"Select window 9\" 9 select-window -t :=9"
+      "bind -N \"Prompt for a command\" : command-prompt"
+      "bind -N \"Move to the previously active pane\" \; last-pane"
+      "bind -N \"List key bindings\" ? list-keys -N"
+      "bind -N \"Enter copy mode\" [ copy-mode" "bind -N \"Paste the most recent paste buffer\" ] paste-buffer -p"
+      "bind -N \"Create a new window\" c new-window" "bind -N \"Detach the current client\" d detach-client"
+      "bind -N \"Select the previously current window\" l last-window"
+      "bind -N \"Select the next window\" n next-window" "bind -N \"Select the next pane\" o select-pane -t :.+"
+      "bind -N \"Select the previous window\" p previous-window" "bind -N \"Display pane numbers\" q display-panes"
+      "bind -N \"Kill the active pane\" x confirm-before -p \"kill-pane #P? (y/n)\" kill-pane"
+      "bind -N \"Zoom the active pane\" z resize-pane -Z"
+      "bind -N \"Swap the active pane with the pane above\" \\{ swap-pane -U"
+      "bind -N \"Swap the active pane with the pane below\" \\} swap-pane -D"
+      "bind -N \"Show messages\" \\~ show-messages"
+      "bind -N \"Set the even-horizontal layout\" M-1 select-layout even-horizontal"
+      "bind -N \"Set the even-vertical layout\" M-2 select-layout even-vertical"
+      "bind -N \"Set the main-horizontal layout\" M-3 select-layout main-horizontal"
+      "bind -N \"Set the main-vertical layout\" M-4 select-layout main-vertical"
+      "bind -N \"Select the tiled layout\" M-5 select-layout tiled"
+      "bind -N \"Set the main-horizontal-mirrored layout\" M-6 select-layout main-horizontal-mirrored"
+      "bind -N \"Set the main-vertical-mirrored layout\" M-7 select-layout main-vertical-mirrored"
+      "bind -N \"Rotate through the panes in reverse\" M-o rotate-window -D"
+      "bind -N \"Enter copy mode and scroll up\" PPage copy-mode -u"
+      "bind -N \"Select the pane above the active pane\" -r Up select-pane -U"
+      "bind -N \"Select the pane below the active pane\" -r Down select-pane -D"
+      "bind -N \"Select the pane to the left of the active pane\" -r Left select-pane -L"
+      "bind -N \"Select the pane to the right of the active pane\" -r Right select-pane -R"
+      "bind -N \"Resize the pane up by 5\" -r M-Up resize-pane -U 5"
+      "bind -N \"Resize the pane down by 5\" -r M-Down resize-pane -D 5"
+      "bind -N \"Resize the pane left by 5\" -r M-Left resize-pane -L 5"
+      "bind -N \"Resize the pane right by 5\" -r M-Right resize-pane -R 5"
+      "bind -N \"Resize the pane up\" -r C-Up resize-pane -U" "bind -N \"Resize the pane down\" -r C-Down resize-pane -D"
+      "bind -N \"Resize the pane left\" -r C-Left resize-pane -L"
+      "bind -N \"Resize the pane right\" -r C-Right resize-pane -R")))
 
 ; --- options --------------------------------------------------------------
 
@@ -1309,6 +1414,7 @@
   (list (list "display-panes-time" (lit number) 1000 1 2147483647)
     (list "display-time" (lit number) 750 0 2147483647)
     (list "history-limit" (lit number) 2000 0 2147483647)
+    (list "message-limit" (lit number) 1000 0 2147483647)
     (list "message-style" (lit style) "bg=yellow,fg=black" () ())
     (list "mode-keys" (lit choice) "emacs" (lit ("emacs" "vi")) ())
     (list "prefix" (lit key) "C-b" () ())
@@ -1583,15 +1689,15 @@
       ((is? "bind-key")
         ((fn (_ key)
            (if (null? key) (Str8 append "unknown key: " (first args))
-             (if (null? (rest args)) (done (%bind! (table) key (on? "r") ()))
-               ((fn (_ cs) (if (first cs) (done (%bind! (table) key (on? "r") (List ref 1 cs))) (List ref 1 cs)))
-                (command-list (rest args))))))
+             (if (null? (rest args)) (done (%bind! (table) key (on? "r") () ()))
+               ((fn (_ cs) (if (first cs) (done (%bind! (table) key (on? "r") (List ref 1 cs) (command-flag flags "N"))) (List ref 1 cs)))
+                (command-list (rest (command-arguments command)))))))
          (key-name (first args))))
       ((is? "unbind-key")
         (match
           ((on? "a") (done (%table! (table) ())))
           ((null? args) "command unbind-key: missing key")
-          (#t ((fn (_ key) (if (null? key) (Str8 append "unknown key: " (first args)) (done (%bind! (table) key #f ()))))
+          (#t ((fn (_ key) (if (null? key) (Str8 append "unknown key: " (first args)) (done (%bind! (table) key #f () ()))))
                (key-name (first args))))))
       ((if (is? "set-option") #t (is? "set-window-option"))
         ((fn (_ wrong) (if (if (on? "q") (%prefix? "invalid option" (if (null? wrong) "" wrong)) #f) () wrong))
@@ -1787,17 +1893,44 @@
                             (self (- k 1)))))
                     times))))))
          ((fn (_ n) (if (null? n) 1 (%count n))) (command-flag flags "N"))))
-      ((is? "show-options")
+      ((if (is? "show-options") #t (is? "show-window-options"))
         (if (null? args)
           (done (when (on? "g")
                   (List for-each (fn (_ s) (%said! (%option-line (first s) (on? "v"))))
-                    (%sorted-options (if (on? "w") (lit window) (if (on? "s") (lit server) (lit session)))))))
+                    (%sorted-options
+                      (match ((if (on? "w") #t (is? "show-window-options")) (lit window)) ((on? "s") (lit server)) (#t (lit session)))))))
           ((fn (_ spec)
              (match
                ((null? spec) (if (on? "q") () (Str8 append "invalid option: " (first args))))
                ((on? "g") (done (%said! (%option-line (first args) (on? "v")))))
                (#t ())))
            (List find (fn (_ s) (str=? (first s) (first args))) %option-specs))))
+      ((is? "list-keys")
+        ((fn (_ r) (if (str? r) r (done (%print-lines! r))))
+         (%list-keys (command-flag flags "T") (if (null? args) () (first args)) (on? "1") (on? "N") (on? "a") (command-flag flags "P"))))
+      ((is? "list-commands")
+        ((fn (_ found)
+           (match
+             ((not (first found)) (List ref 1 found))
+             ((if (null? args) #f (not (List any? (fn (_ n) (str=? n (List ref 1 found))) (command-listed))))
+               (Str8 append "command " (List ref 1 found) ": not in x-tmux"))
+             (#t (done (%print-lines!
+                         (List map (fn (_ n) (%command-line n (format %list-commands-format)))
+                           (if (null? args) (command-listed) (list (List ref 1 found)))))))))
+         (if (null? args) (list #t ()) (command-find (first args)))))
+      ((is? "list-clients")
+        ((fn (_ from)
+           (if (str? from) from
+             (done (%print-lines!
+                     (List fold
+                       (fn (_ acc s)
+                         (if (if (null? (%record-client s)) #t (if (null? from) #f (not (eq? s from)))) acc
+                           (do (%enter! s) (%save-window!)
+                               (if (filter %window %active) (List append acc (list (%format (format %list-clients-format)))) acc))))
+                       () %sessions)))))
+         (if (null? (target)) () ((fn (_ r) (if (str? r) r (first r))) (%find (lit session) (target) %current)))))
+      ((is? "show-messages")
+        (done (%print-lines! (List map (fn (_ m) (Str8 append (%clock (first m)) ": " (rest m))) %messages))))
       ((is? "last-pane") (%last-pane!))
       ((is? "last-window") (if (null? %last) "no last window" (done (%select! (first %last)))))
       ((is? "next-window") (if (null? (%beside #f)) "no next window" (done (%step! #f ""))))
@@ -1993,10 +2126,10 @@
           (#t ()))))
     (match
       ((List ref 8 %prompt)
-        ((fn (_ k) (unless (null? (first k)) (do (stop!) (yes (first k)))) (rest k)) (%one-key p i n)))
+        ((fn (_ k) (unless (null? (first k)) (do (stop!) (%answered! (fn (_) (yes (first k)))))) (rest k)) (%one-key p i n)))
       ((= b 27) ((fn (_ k) (move! (first k)) (rest k)) (copy-key p i n #f)))
       (#t (do (match
-              ((= b 13) (do (stop!) (yes text)))
+              ((= b 13) (do (stop!) (%answered! (fn (_) (yes text)))))
               ((if command (= b 9) #f) ((fn (_ c) (put! (first c) (rest c))) (%complete text at)))
               ((if (null? changed) #f (= b 19)) (again! "+"))
               ((if (null? changed) #f (= b 18)) (again! "-"))
@@ -2218,6 +2351,16 @@
         ((str=? name "client_width") (%num %cols))
         ((str=? name "client_height") (%num %rows))
         ((str=? name "client_prefix") (yes %prefix))
+        ((str=? name "client_name") (%client-field 0))
+        ((str=? name "client_pid") (%client-field 1))
+        ((str=? name "client_tty") (%client-field 2))
+        ((str=? name "client_termname") (%client-field 3))
+        ((str=? name "client_utf8") (if (null? %client) "" (yes (%client-field 4))))
+        ((str=? name "client_session") (if (null? %client) "" %name))
+        ((str=? name "client_flags") (if (null? %client) "" (Str8 append "attached,focused" (if (%client-field 4) ",UTF-8" ""))))
+        ((str=? name "client_readonly") (if (null? %client) "" "0"))
+        ((str=? name "client_control_mode") (if (null? %client) "" "0"))
+        ((str=? name "client_key_table") (if (null? %client) "" (if %prefix "prefix" "root")))
         ((str=? name "host") %host)
         ((str=? name "host_short") %host-short)
         ((str=? name "pid") (%num (Sys getpid)))
@@ -2401,7 +2544,7 @@
     ((fn (_ b)
        (unless (null? b)
          (do (when (List ref 1 b) (set! %repeat (+ (%micros) (* 1000 (%option "repeat-time")))))
-             (%run-all! (List ref 2 b)))))
+             (%run-key! (first k) (List ref 2 b)))))
      (%bound "prefix" (first k)))
     (rest k)))
 
@@ -2740,7 +2883,7 @@
                            (set! %prompt ())
                            (%draw-status)
                            (set! %touched #t)
-                           (when (= b 121) (yes))
+                           (when (= b 121) (%answered! yes))
                            (on (rest k))))
                      ((< 0 %numbers)
                        (do (%hide-numbers!)
@@ -2755,7 +2898,7 @@
                      ((not (null? (%pane-copy pane)))
                        ((fn (_ c) (%copy-do! (first c)) (on (rest c))) (copy-key p i n %vi)))
                      ((not (null? (%bound "root" key)))
-                       (do (flush!) (set! %touched #t) (%run-all! (List ref 2 (%bound "root" key))) (on (rest k))))
+                       (do (flush!) (set! %touched #t) (%run-key! key (List ref 2 (%bound "root" key))) (on (rest k))))
                      ((%cursor-key? p i (rest k) (vt-cursor-keys? (%pane-screen pane)))
                        (do (flush!) (%send! fd (str->ptr (%cursor-key p i (vt-cursor-keys? (%pane-screen pane)))) 3)
                            (on (rest k))))
@@ -3064,6 +3207,80 @@
           (if (if (< w 0) #t (null? (List find (fn (_ v) (= (first v) w)) %pending))) () (list (pair w (list (lit out)))))))
       () %pipes)))
 
+; --- clients and the message log ---------------------------------------------
+
+; What each client is, (CLIENT NAME PID TTY TERM UTF8): its name, tmux's,
+; the terminal it runs on or "client-PID" without one; its TERM, and
+; whether its locale is UTF-8's, as LC_ALL, LC_CTYPE or LANG says.
+(def %clients ())
+(def %known!
+  (fn (_ c tty pid given)
+    (def env (List map %env-entry given))
+    (def value (fn (_ name) ((fn (_ e) (if (null? e) "" (List ref 1 e))) (%env-find env name))))
+    (def locale
+      ((fn (self names) (match ((null? names) "") ((< 0 (str-byte-len (value (first names)))) (value (first names))) (#t (self (rest names)))))
+       (list "LC_ALL" "LC_CTYPE" "LANG")))
+    (def up (Str8 upcase locale))
+    (set! %clients
+      (pair (list c (if (= (str-byte-len tty) 0) (Str8 append "client-" pid) tty) pid tty (value "TERM")
+              (if (null? (Str8 index-of "UTF-8" up)) (not (null? (Str8 index-of "UTF8" up))) #t))
+        (%without c %clients)))))
+(def %client-name (fn (_ c) ((fn (_ k) (if (null? k) "" (first k))) (%of c %clients))))
+(def %client-field (fn (_ i) (if (null? %client) "" ((fn (_ k) (if (null? k) "" (List ref i k))) (%of %client %clients)))))
+
+; list-clients' and list-commands' lines, tmux's.
+(def %list-clients-format
+  "#{client_name}: #{session_name} [#{client_width}x#{client_height} #{client_termname}] #{?client_flags,(,}#{client_flags}#{?client_flags,),}")
+(def %list-commands-format
+  "#{command_list_name}#{?command_list_alias, (#{command_list_alias}),} #{command_list_usage}")
+
+; Command NAME's line, TEMPLATE expanded with its name, alias and usage.
+(def %command-line
+  (fn (_ name template)
+    (def look (if (null? %current) (%look () ()) (%look (%window-at %window) %active)))
+    (format-expand template
+      (fn (_ n)
+        (match
+          ((str=? n "command_list_name") name)
+          ((str=? n "command_list_alias") ((fn (_ a) (if (null? a) "" a)) (command-alias name)))
+          ((str=? n "command_list_usage") (command-usage name))
+          (#t (look n)))))))
+
+; LINES written for the shell that asked, or shown over the pane.
+(def %print-lines!
+  (fn (_ lines)
+    (match
+      ((null? lines) ())
+      ((if %asked #t (null? %current)) (List for-each %said! lines))
+      (#t (%show-lines! lines)))))
+
+; The server's messages, tmux's message log: each command run and each
+; message shown or sent, (TIME . TEXT), the newest first, message-limit's
+; kept.
+(def %messages ())
+(def %log!
+  (fn (_ text)
+    (def limit (%option "message-limit"))
+    (set! %messages
+      ((fn (self xs k) (if (if (null? xs) #t (< k 1)) () (pair (first xs) (self (rest xs) (- k 1)))))
+       (pair (pair (Sys now) text) %messages) limit))))
+(def %clock (fn (_ t) (format-time "%H:%M" (Date local t))))
+
+; The key whose binding is running, or nil; a prompt's answer runs as the
+; key that asked for it.
+(def %runner ())
+
+; COMMAND, run for client C or for nil, logged as tmux logs it: by the
+; client that sent it, or the key of the attached client's that ran it,
+; or by none.
+(def %log-command!
+  (fn (_ c command)
+    (def text (command-print (list command)))
+    (match
+      ((not (null? c)) (%log! (Str8 append (%client-name c) " command: " text)))
+      ((if (null? %runner) #t (null? %client)) (%log! (Str8 append "command: " text)))
+      (#t (%log! (Str8 append (%client-name %client) " key " %runner ": " text))))))
+
 ; --- commands from the shell ------------------------------------------------
 
 ; Whether the command running came from the shell, and what it has for
@@ -3168,12 +3385,13 @@
 (def %sorted-options
   (fn (_ scope)
     (def window? (fn (_ name) (if (str=? name "mode-keys") #t (%prefix? "window-status" name))))
+    (def server? (fn (_ name) (str=? name "message-limit")))
     (List filter
       (fn (_ s)
         (match
           ((eq? scope (lit window)) (window? (first s)))
-          ((eq? scope (lit session)) (not (window? (first s))))
-          (#t #f)))
+          ((eq? scope (lit session)) (if (window? (first s)) #f (not (server? (first s)))))
+          (#t (server? (first s)))))
       %option-specs)))
 
 ; Option NAME's line as show-options writes it: its name and its value,
@@ -3261,9 +3479,10 @@
 (def %shell-command!
   (fn (_ c text)
     (def fields (Str8 split (%byte 31) text))
-    (def parsed (command-words (rest (rest (rest fields)))))
+    (def parsed (command-words (rest (rest (rest (rest (rest fields)))))))
     (def base (%best (first fields) (List ref 1 fields)))
     (set! %cwds (pair (pair c (List ref 2 fields)) %cwds))
+    (%known! c (List ref 3 fields) (List ref 4 fields) ())
     (match
       ((not (first parsed)) (%leave! c 1 (List ref 1 parsed)))
       ((null? %sessions) (%run-for! c () (List ref 1 parsed) ()))
@@ -3301,6 +3520,7 @@
       ((if (null? commands) #t (if (null? c) (if (null? %current) #f %done) #f)) (if (null? keep) (%finish! c ()) (do (set! %asked #f) (keep #t))))
       (#t
         ((fn (_ command)
+           (unless (procedure? command) (%log-command! c command))
            (def w (if (procedure? command) (command) (%run! command)))
            (unless (if (str? w) #t (procedure? command)) (%hook! (Str8 append "after-" (first command)) ()))
            (def fired (%take-fired!))
@@ -3817,6 +4037,7 @@
 ; connection closed.
 (def %leave!
   (fn (_ c status line)
+    (unless (if (= status 0) #t (= (str-byte-len line) 0)) (%log! (Str8 append (%client-name c) " message: " line)))
     (proto-send-text! (proto-fd c) 88 (Str8 append (%num status) "\t" line))
     (%drop! c)))
 (def %drop!
@@ -3826,7 +4047,8 @@
           (set! %conns (List filter (fn (_ x) (not (eq? x c))) %conns))
           (set! %cwds (%without c %cwds))
           (set! %statuses (%without c %statuses))
-          (set! %stdins (%without c %stdins))))))
+          (set! %stdins (%without c %stdins))
+          (set! %clients (%without c %clients))))))
 (def %live? (fn (_ c) (not (null? (List find (fn (_ x) (eq? x c)) %conns)))))
 
 ; The session C is attached to, or nil.
@@ -3854,11 +4076,19 @@
     (def tail ((fn (self xs i) (if (if (null? xs) #t (= i k)) xs (self (rest xs) (+ i 1)))) f 0))
     (if (null? tail) () (List filter (fn (_ e) (< 0 (str-byte-len e))) (Str8 split (%byte 31) (Str8 join "\t" tail))))))
 
-; A new session: COLS TAB ROWS TAB DETACHED TAB NAME TAB CWD TAB the
-; client's environment.
+; The commands the client runs itself logged as it sent them: NAME, FLAGS
+; as command-parse has them.
+(def %client-command!
+  (fn (_ c name flags)
+    (%log-command! c (list name (List filter (fn (_ f) (if (eq? (rest f) #t) #t (< 0 (str-byte-len (rest f))))) flags) ()))))
+
+; A new session: COLS TAB ROWS TAB DETACHED TAB NAME TAB CWD TAB TTY TAB
+; PID TAB the client's environment.
 (def %new!
   (fn (_ c f)
     (def name (if (= (Str8 length (List ref 3 f)) 0) (%num %ids) (List ref 3 f)))
+    (%known! c (List ref 5 f) (List ref 6 f) (%given-env f 7))
+    (%client-command! c "new-session" (List append (if (str=? (List ref 2 f) "1") (list (pair "d" #t)) ()) (list (pair "s" (List ref 3 f)))))
     (if (not (null? (%named name)))
       (%leave! c 1 (Str8 append "duplicate session: " name))
       (do (%stash!)
@@ -3870,7 +4100,7 @@
           (set! %prefix #f) (set! %client ()) (set! %done #f)
           (set! %windows ()) (set! %window 0) (set! %last ()) (set! %cwd (List ref 4 f))
           (set! %prompt ()) (set! %message ()) (set! %until 0) (set! %recent ()) (set! %repeat 0)
-          (set! %numbers 0) (set! %env (%env-update () (%given-env f 5)))
+          (set! %numbers 0) (set! %env (%env-update () (%given-env f 7)))
           (set! %sessions (List append %sessions (list s)))
           (set! %started #t)
           (%new-window! () #t)
@@ -3882,11 +4112,14 @@
             (%leave! c 0 "")
             (%attach! c (%to-int (first f)) (%to-int (List ref 1 f))))))))
 
-; An attach: COLS TAB ROWS TAB NAME TAB the client's environment, NAME
-; empty for the newest session with no client, or the newest.
+; An attach: COLS TAB ROWS TAB NAME TAB TTY TAB PID TAB the client's
+; environment, NAME empty for the newest session with no client, or the
+; newest.
 (def %attach-to!
   (fn (_ c f)
     (def name (List ref 2 f))
+    (%known! c (List ref 3 f) (List ref 4 f) (%given-env f 5))
+    (%client-command! c "attach-session" (list (pair "t" name)))
     (def free (List filter (fn (_ s) (null? (%record-client s))) %sessions))
     (def s
       (match
@@ -3898,7 +4131,7 @@
       ((null? %sessions) (%leave! c 1 "no sessions"))
       ((null? s) (%leave! c 1 (Str8 append "can't find session: " name)))
       ((str=? (first f) "0") (%leave! c 1 "open terminal failed: not a terminal"))
-      (#t (do (%enter! s) (set! %env (%env-update %env (%given-env f 3))) (%attach! c (%to-int (first f)) (%to-int (List ref 1 f))))))))
+      (#t (do (%enter! s) (set! %env (%env-update %env (%given-env f 5))) (%attach! c (%to-int (first f)) (%to-int (List ref 1 f))))))))
 
 ; The sessions, a line each in name order, tmux's.
 (def %list
@@ -3933,6 +4166,13 @@
     (%leave! c 0 "")
     (set! %quit #t)))
 
+; C known by its TEXT, TTY TAB PID, and NAME, the command it asks for,
+; logged.
+(def %asked-by!
+  (fn (_ c text name)
+    ((fn (_ f) (%known! c (first f) (if (null? (rest f)) "" (List ref 1 f)) ())) (proto-fields text))
+    (%client-command! c name ())))
+
 ; One message from C.
 (def %message!
   (fn (_ c type p n)
@@ -3940,8 +4180,8 @@
       (match
         ((= type 78) (%new! c (proto-fields (proto-text p n))))
         ((= type 65) (%attach-to! c (proto-fields (proto-text p n))))
-        ((= type 76) (%list c))
-        ((= type 75) (%kill! c))
+        ((= type 76) (do (%asked-by! c (proto-text p n) "list-sessions") (%list c)))
+        ((= type 75) (do (%asked-by! c (proto-text p n) "kill-server") (%kill! c)))
         ((= type 67) (%shell-command! c (proto-text p n)))
         ((= type 68) (%stdin-heard! c p n))
         (#t

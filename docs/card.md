@@ -121,7 +121,9 @@ show-options -g status-left                      # -> status-left "[#S] "
 display-message -p '#{?window_zoomed_flag,big,plain}'    # -> plain
 display-message -p '#{=3:session_name} #{==:a,a}'        # -> opt 1
 bind-key -n F5 new-window
+list-keys -T root F5                   # -> bind-key  -T root F5 new-window
 unbind-key -n F5
+list-commands -F '#{command_list_alias}' list-keys       # -> lsk
 ```
 
 | Command                             | Does                                |
@@ -130,6 +132,9 @@ unbind-key -n F5
 | `unbind-key [-an] [-T TABLE] [KEY]` | take a key away                     |
 | `set-option [-gqsuw] OPTION [VALUE]` | set an option                      |
 | `show-options [-gqsvw] [NAME]`      | print options                       |
+| `list-keys [-1aN] [-T TABLE] [KEY]` | print the bindings, or their notes  |
+| `list-commands [COMMAND]`           | print the commands and their usage  |
+| `show-messages`                     | print the server's log              |
 | `source-file [-q] FILE`             | run a file of commands              |
 | `send-keys [-Hl] [-N COUNT] [-t PANE] KEY ...` | type keys into a pane    |
 | `capture-pane -p [-S START] [-E END]` | print a pane's lines              |
@@ -202,13 +207,10 @@ unbind-key -n F5
 |---------------------------------------------|-------------------------------|
 | a `-d` session's panes have 23 rows         | 24: no status line yet        |
 | `list-sessions -F FORMAT` prints the usual line | the format                |
-| `#(COMMAND)` in a format is empty           | the command's output          |
 | a command x-tmux lacks says `not in x-tmux` | runs                          |
-| lacks `list-keys` `list-commands` `list-clients` | has them                 |
-| lacks `run-shell` `if-shell` `show-buffer` `save-buffer` | has them         |
-| lacks `break-pane` `join-pane` `move-window` `swap-window` | has them       |
 | lacks `find-window` `choose-tree` `clock-mode` | has them                   |
-| lacks `set-environment` `show-environment`  | has them                      |
+| lacks `respawn-pane` `switch-client` `link-window` | has them               |
+| `list-keys` lists no copy-mode table        | lists its keys too            |
 | the socket is `/tmp/x-tmux-UID/NAME`        | `/tmp/tmux-UID/NAME`          |
 
 ## More

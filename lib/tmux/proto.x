@@ -12,13 +12,16 @@
 ; NULs.  The types:
 ;
 ;   client to server   N new session   COLS TAB ROWS TAB DETACHED TAB NAME TAB CWD
-;                                      TAB ENV
-;                      A attach        COLS TAB ROWS TAB NAME TAB ENV, COLS 0
-;                                      from a client not on a terminal
-;                      L list sessions
-;                      K kill the server
-;                      C a command     TMUX US TMUX_PANE US CWD US WORD US WORD ...,
-;                                      US ASCII's unit separator, 31
+;                                      TAB WHO TAB ENV
+;                      A attach        COLS TAB ROWS TAB NAME TAB WHO TAB ENV,
+;                                      COLS 0 from a client not on a terminal
+;                      L list sessions WHO
+;                      K kill the server WHO
+;                      C a command     TMUX US TMUX_PANE US CWD US TTY US PID US
+;                                      WORD US WORD ..., US ASCII's unit
+;                                      separator, 31
+;                      WHO             TTY TAB PID: the client's terminal,
+;                                      empty for none, and its process id
 ;                      ENV             the client's environment, NAME=VALUE US
 ;                                      NAME=VALUE ...
 ;                      I input         the keys typed
