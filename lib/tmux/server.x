@@ -149,11 +149,13 @@
 
 ; --- the session being worked on -----------------------------------------
 
-; A pane: (ID PID FD SCREEN RECT COPY SEARCH CHOOSE), RECT (ROW COL ROWS
-; COLS), COPY its copy mode or nil, SEARCH the search its copy mode last
-; ran, (TEXT . REGEX), or nil, CHOOSE its buffer mode or nil.  A buffer
-; mode is over a copy mode as tmux stacks its modes, and leaving it shows
-; the copy mode again.
+; A pane: (ID PID FD SCREEN RECT COPY SEARCH CHOOSE START CWD), RECT (ROW
+; COL ROWS COLS), COPY its copy mode or nil, SEARCH the search its copy
+; mode last ran, (TEXT . REGEX), or nil, CHOOSE its buffer mode or nil,
+; START the command its program was started with, nil for the shell, and
+; CWD the directory it was started in, which respawn-pane starts it in
+; again.  A buffer mode is over a copy mode as tmux stacks its modes, and
+; leaving it shows the copy mode again.
 (def %pane-id (fn (_ p) (first p)))
 (def %pane-pid (fn (_ p) (List ref 1 p)))
 (def %pane-fd (fn (_ p) (List ref 2 p)))
@@ -162,14 +164,17 @@
 (def %pane-copy (fn (_ p) (List ref 5 p)))
 (def %pane-search (fn (_ p) (List ref 6 p)))
 (def %pane-choose (fn (_ p) (List ref 7 p)))
+(def %pane-start (fn (_ p) (List ref 8 p)))
+(def %pane-cwd (fn (_ p) (List ref 9 p)))
 (def %with-copy
   (fn (_ p c)
     (list (%pane-id p) (%pane-pid p) (%pane-fd p) (%pane-screen p) (%pane-rect p) c
       ((fn (_ s) (if (null? s) (%pane-search p) s)) (if (null? c) () (copy-searched c)))
-      (%pane-choose p))))
+      (%pane-choose p) (%pane-start p) (%pane-cwd p))))
 (def %with-choose
   (fn (_ p m)
-    (list (%pane-id p) (%pane-pid p) (%pane-fd p) (%pane-screen p) (%pane-rect p) (%pane-copy p) (%pane-search p) m)))
+    (list (%pane-id p) (%pane-pid p) (%pane-fd p) (%pane-screen p) (%pane-rect p) (%pane-copy p) (%pane-search p) m
+      (%pane-start p) (%pane-cwd p))))
 ; Whether pane P shows a mode, copy or buffer.
 (def %in-mode? (fn (_ p) (if (null? (%pane-copy p)) (not (null? (%pane-choose p))) #t)))
 
@@ -189,7 +194,7 @@
 (def %active 0)      ; the shown window's active pane's id
 (def %sid 0)         ; the session's id, the N of $N
 (def %rows 24) (def %cols 80)
-(def %prefix #f)     ; whether C-b has been typed
+(def %prefix #f)     ; the key table the next key is looked up in, "prefix" after C-b, or #f for root
 (def %client ())     ; the attached client's connection
 (def %done #f)       ; whether its last window has gone
 (def %windows ())    ; the windows, by index
@@ -263,11 +268,13 @@
 ; SHELL, or /bin/sh, in CWD on a new pseudo-terminal of COLS x ROWS, in
 ; %env-merged's environment with TERM screen, HOME the server's when it
 ; has none, as tmux gives a pane one, and TMUX and TMUX_PANE as tmux sets
-; them for pane ID: the
-; socket, the server's pid and the session's id, and the pane's.  Answers
-; (PID . MASTER), the master non-blocking, or nil.
+; them for pane ID: the socket, the server's pid and the session's id,
+; and the pane's; PWD CWD as given, as tmux sets it.  With COMMAND, the
+; shell runs it with -c; EXTRA, NAME=VALUE entries, set over the rest,
+; one without = left out as tmux leaves it.  Answers (PID . MASTER), the
+; master non-blocking, or nil.
 (def %shell
-  (fn (_ cols rows cwd id)
+  (fn (_ cols rows cwd id command extra)
     (def tmux (Str8 append %socket-path "," (%num (Sys getpid)) "," (%num %sid)))
     (def child (Pty fork cols rows (%inherited)))
     (match
@@ -279,9 +286,13 @@
             (Sys setenv "TERM" "screen")
             (Sys setenv "TMUX" tmux)
             (Sys setenv "TMUX_PANE" (Str8 append "%" (%num id)))
+            (List for-each
+              (fn (_ text) ((fn (_ e) (when (< (str-byte-len (first e)) (str-byte-len text)) (Sys setenv (first e) (List ref 1 e)))) (%env-entry text)))
+              extra)
             (Sys chdir cwd)
+            (Sys setenv "PWD" cwd)
             (def shell ((fn (_ s) (if (if (null? s) #t (= (Str8 length s) 0)) "/bin/sh" s)) (Sys getenv "SHELL")))
-            (Sys exec shell ())
+            (Sys exec shell (if (null? command) () (list "-c" command)))
             (Sys exit 127)))
       (#t (do (Sys nonblock! (rest child)) child)))))
 
@@ -293,12 +304,64 @@
     (set! %pane-ids (+ %pane-ids 1))
     (def rows (List ref 2 rect))
     (def cols (List ref 3 rect))
-    (def child (%shell cols rows cwd id))
+    (def child (%shell cols rows cwd id () ()))
     (when (null? child) (Err raise 'io "x-tmux: no pseudo-terminal for a pane" ()))
     (def screen (vt-origin! (vt-make-history rows cols (%option "history-limit")) (first rect) (List ref 1 rect)))
-    (set! %panes (List append %panes (list (list id (first child) (rest child) screen rect () () ()))))
+    (set! %panes (List append %panes (list (list id (first child) (rest child) screen rect () () () () cwd))))
     (set! %recent (pair id %recent))
     id))
+
+; Pane ID's program ended and COMMAND, or the one it was started with,
+; started in it again, in CWD, or the one it was started in, with EXTRA
+; set over its environment, as tmux's respawn-pane does: its id, its
+; place and its history kept, its screen cleared, its modes left, its
+; pipe kept.  A CWD given is kept for the next.
+(def %respawn!
+  (fn (_ id command cwd extra)
+    (def p (%pane id))
+    (def start (if (null? command) (%pane-start p) command))
+    (def dir (if (null? cwd) (%pane-cwd p) cwd))
+    (def rect (%pane-rect p))
+    (%let-go! p)
+    (def child (%shell (List ref 3 rect) (List ref 2 rect) dir id start extra))
+    (when (null? child) (Err raise 'io "x-tmux: no pseudo-terminal for a pane" ()))
+    (def screen (%pane-screen p))
+    (def reset (%reset-screen (List ref 2 rect)))
+    (vt-feed! screen (str->ptr reset) (str-byte-len reset))
+    (vt-touch! screen)
+    (%set-pane! (list id (first child) (rest child) screen rect () () () start dir))
+    (set! %touched #t)))
+
+; Window WI shown and its panes but the first in its order ended, the
+; first respawned over the whole window as %respawn! respawns it, as
+; tmux's respawn-window does.
+(def %respawn-window!
+  (fn (_ wi command cwd extra)
+    (%select! wi)
+    (def order (%order))
+    (List for-each %remove! (rest order))
+    (%window-set! %window 7 #f)
+    (%activate! (first order))
+    (%respawn! (first order) command cwd extra)
+    (%redraw!)))
+
+; The command a respawn's ARGS give, their words joined, or nil for the
+; one the pane was started with.
+(def %spawn-command (fn (_ args) (if (null? args) () (Str8 join " " args))))
+
+; Every value FLAGS give flag LETTER, in order.
+(def %flag-values
+  (fn (_ flags letter) (List map rest (List filter (fn (_ f) (str=? (first f) letter)) flags))))
+
+; What resets a screen of ROWS as tmux's respawn resets a pane's: the
+; main screen back, the scroll region whole, the attributes reset, the
+; cursor shown, each row erased where it is, so none goes to the
+; history, and the cursor at the top left.
+(def %reset-screen
+  (fn (_ rows)
+    (Str8 append (%esc "[?1049l") (%esc "[r") (%esc "[0m") (%esc "[?25h") (%esc "[H")
+      (Str8 join "" (List repeat rows (Str8 append (%esc "[2K") (%esc "[B"))))
+      (%esc "[H"))))
 
 ; Pane ID made the active one.
 (def %activate!
@@ -332,7 +395,7 @@
         (def m
           (if (null? (%pane-choose p)) ()
             (%choose-with (%pane-choose p) (if same (first (%pane-choose p)) (tree-resize (first (%pane-choose p)) rows cols)))))
-        (%set-pane! (list (%pane-id p) (%pane-pid p) (%pane-fd p) screen rect c (%pane-search p) m))
+        (%set-pane! (list (%pane-id p) (%pane-pid p) (%pane-fd p) screen rect c (%pane-search p) m (%pane-start p) (%pane-cwd p)))
         (unless (null? m) (%choose-touch! (%pane (%pane-id p)))))
       (List map (fn (_ r) (if (if (List ref 7 w) (= (first r) (List ref 2 w)) #f) (pair (first r) whole) r))
         (layout-rects (List ref 1 w) 0 0)))))
@@ -343,11 +406,19 @@
   (fn (_ id)
     (def p (%pane id))
     (%unpipe! id)
+    (%let-go! p)
+    (%take-pane! id)))
+
+; Pane P's program let go: its process group hung up, as a program run by
+; sh -c may outlive the shell, its terminal closed, and the program reaped
+; from %reaping as it ends, not waited for, as tmux reaps it.
+(def %let-go!
+  (fn (_ p)
+    (ptr-call %c-kill (- 0 (%pane-pid p)) 1)
     (ptr-call %c-kill (%pane-pid p) 1)
     (File close (%pane-fd p))
-    (ptr-call %c-waitpid (%pane-pid p) 0 0)
-    (set! %pending (List filter (fn (_ w) (not (= (first w) (%pane-fd p)))) %pending))
-    (%take-pane! id)))
+    (set! %reaping (pair (%pane-pid p) %reaping))
+    (set! %pending (List filter (fn (_ w) (not (= (first w) (%pane-fd p)))) %pending))))
 
 ; Pane ID taken out of the session entered, its program left running:
 ; its space in its window given back, the window closed with its last
@@ -598,8 +669,7 @@
     (List for-each
       (fn (_ p)
         (%unpipe! (%pane-id p))
-        (ptr-call %c-kill (%pane-pid p) 1) (File close (%pane-fd p)) (ptr-call %c-waitpid (%pane-pid p) 0 0)
-        (set! %pending (List filter (fn (_ w) (not (= (first w) (%pane-fd p)))) %pending)))
+        (%let-go! p))
       %panes)
     (set! %panes ())))
 
@@ -1282,6 +1352,10 @@
     ((fn (_ t) (if (null? t) () (List find (fn (_ b) (str=? (first b) key)) (rest t))))
      (List find (fn (_ t) (str=? (first t) table)) %tables))))
 
+; TABLE's bindings, nil when it has none and so is not there.
+(def %bound-table
+  (fn (_ table) ((fn (_ t) (if (null? t) () (rest t))) (List find (fn (_ t) (str=? (first t) table)) %tables))))
+
 ; TABLE's bindings made BINDINGS.
 (def %table!
   (fn (_ table bindings)
@@ -1371,6 +1445,8 @@
       "bind -N \"Select window 6\" 6 select-window -t :=6" "bind -N \"Select window 7\" 7 select-window -t :=7"
       "bind -N \"Select window 8\" 8 select-window -t :=8" "bind -N \"Select window 9\" 9 select-window -t :=9"
       "bind -N \"Prompt for a command\" : command-prompt"
+      "bind -N \"Switch to previous client\" ( switch-client -p" "bind -N \"Switch to next client\" ) switch-client -n"
+      "bind -N \"Switch to the last client\" L switch-client -l"
       "bind -N \"Move to the previously active pane\" \; last-pane"
       "bind -N \"List key bindings\" ? list-keys -N"
       "bind -N \"Enter copy mode\" [ copy-mode" "bind -N \"Paste the most recent paste buffer\" ] paste-buffer -p"
@@ -1845,6 +1921,19 @@
                   (%new-window! (rest r) (not (on? "d")))))))
          (%find-index (target) %current)))
       ((is? "kill-pane") (pane! (fn (_ id wi) (%remove! id))))
+      ((is? "respawn-pane")
+        (pane!
+          (fn (_ id wi)
+            (if (not (on? "k"))
+              (Str8 append "respawn pane failed: pane " %name ":" (%num wi) "." (%num (%index-of id (List ref 8 (%window-at wi))))
+                " still active")
+              (done (%respawn! id (%spawn-command args) (command-flag flags "c") (%flag-values flags "e")))))))
+      ((is? "respawn-window")
+        (window!
+          (fn (_ wi)
+            (if (not (on? "k")) (Str8 append "respawn window failed: window " %name ":" (%num wi) " still active")
+              (done (%respawn-window! wi (%spawn-command args) (command-flag flags "c") (%flag-values flags "e")))))))
+      ((is? "switch-client") (%switch-client! flags (on? "n") (on? "p") (on? "l")))
       ((is? "kill-window")
         (window! (fn (_ i) (List for-each %remove! (layout-panes (if (= i %window) %tree (List ref 1 (%window-at i))))))))
       ((is? "kill-session")
@@ -2350,7 +2439,7 @@
         ((str=? name "pane_in_mode") (yes (%in-mode? p)))
         ((str=? name "client_width") (%num %cols))
         ((str=? name "client_height") (%num %rows))
-        ((str=? name "client_prefix") (yes %prefix))
+        ((str=? name "client_prefix") (yes (if %prefix (str=? %prefix "prefix") #f)))
         ((str=? name "client_name") (%client-field 0))
         ((str=? name "client_pid") (%client-field 1))
         ((str=? name "client_tty") (%client-field 2))
@@ -2360,7 +2449,7 @@
         ((str=? name "client_flags") (if (null? %client) "" (Str8 append "attached,focused" (if (%client-field 4) ",UTF-8" ""))))
         ((str=? name "client_readonly") (if (null? %client) "" "0"))
         ((str=? name "client_control_mode") (if (null? %client) "" "0"))
-        ((str=? name "client_key_table") (if (null? %client) "" (if %prefix "prefix" "root")))
+        ((str=? name "client_key_table") (if (null? %client) "" (if %prefix %prefix "root")))
         ((str=? name "host") %host)
         ((str=? name "host_short") %host-short)
         ((str=? name "pid") (%num (Sys getpid)))
@@ -2532,12 +2621,13 @@
 ; Whether copy mode reads vi's keys, mode-keys.
 (def %vi #f)
 
-; The key at byte I of the N at P run as the prefix table binds it, after
-; the prefix or while a binding repeats; answers the byte after it.  A key
-; bound with -r lets another so bound run without the prefix for
+; The key at byte I of the N at P run as TABLE binds it, after the prefix,
+; after switch-client -T or while a binding repeats, or as root binds it
+; when TABLE does not, as tmux tries root next; answers the byte after it.
+; A key bound with -r lets another so bound run without the prefix for
 ; repeat-time after it.
 (def %command!
-  (fn (_ p i n)
+  (fn (_ p i n table)
     (set! %touched #t)
     (set! %repeat 0)
     (def k (key-read p i n))
@@ -2545,7 +2635,7 @@
        (unless (null? b)
          (do (when (List ref 1 b) (set! %repeat (+ (%micros) (* 1000 (%option "repeat-time")))))
              (%run-key! (first k) (List ref 2 b)))))
-     (%bound "prefix" (first k)))
+     ((fn (_ b) (if (null? b) (%bound "root" (first k)) b)) (%bound table (first k))))
     (rest k)))
 
 ; Pane ID's number in the shown window, tmux's pane index: its place in
@@ -2891,9 +2981,9 @@
                              ((str=? key (%option "prefix")) (self i i))
                              ((if (< 47 b) (< b 58) #f) (do (%pick! (- b 48)) (on (+ i 1))))
                              (#t (on (rest k))))))
-                     (%prefix (do (set! %prefix #f) (on (%command! p i n))))
-                     (repeats (do (flush!) (on (%command! p i n))))
-                     ((str=? key (%option "prefix")) (do (flush!) (set! %prefix #t) (on (rest k))))
+                     (%prefix ((fn (_ table) (set! %prefix #f) (on (%command! p i n table))) %prefix))
+                     (repeats (do (flush!) (on (%command! p i n "prefix"))))
+                     ((str=? key (%option "prefix")) (do (flush!) (set! %prefix "prefix") (on (rest k))))
                      ((not (null? (%pane-choose pane))) (do (%choose-key! key) (on (rest k))))
                      ((not (null? (%pane-copy pane)))
                        ((fn (_ c) (%copy-do! (first c)) (on (rest c))) (copy-key p i n %vi)))
@@ -3227,6 +3317,76 @@
         (%without c %clients)))))
 (def %client-name (fn (_ c) ((fn (_ k) (if (null? k) "" (first k))) (%of c %clients))))
 (def %client-field (fn (_ i) (if (null? %client) "" ((fn (_ k) (if (null? k) "" (List ref i k))) (%of %client %clients)))))
+
+; The session each client was shown before the one it shows, (CLIENT .
+; SESSION), for switch-client -l.
+(def %last-sessions ())
+
+; The client a command is for, as tmux finds its current client: the
+; session's own, else the client of the session used last that has one;
+; nil for none.
+(def %current-client
+  (fn (_)
+    (if (not (null? %client)) %client
+      ((fn (_ s) (if (null? s) () (%record-client s)))
+       (List find (fn (_ s) (not (null? (%record-client s)))) (List reverse %sessions))))))
+
+; switch-client: the client -c names, or the current one, shown the
+; session -t names, at its window when one is named, or with NEXT,
+; PREVIOUS or LAST the session after its own in name order, before it,
+; or the one it showed before; with -T the key table its next key is
+; looked up in.  Answers nil, or tmux's message.
+(def %switch-client!
+  (fn (_ flags next previous last)
+    (def named (command-flag flags "c"))
+    (def target (command-flag flags "t"))
+    (def table (command-flag flags "T"))
+    (def c
+      (if (null? named) (%current-client)
+        ((fn (_ k) (if (null? k) () (first k)))
+         (List find (fn (_ k) (if (str=? (List ref 1 k) named) #t (str=? (List ref 3 k) named))) %clients))))
+    (def from (if (null? c) () (%session-of c)))
+    (def ring
+      (fn (_ step)
+        (def names (%by-name))
+        (def after ((fn (self xs) (if (null? xs) () (if (eq? (first xs) from) (rest xs) (self (rest xs))))) (if step names (List reverse names))))
+        (if (null? after) (first (if step names (List reverse names))) (first after))))
+    (match
+      ((null? c) (if (null? named) "no current client" (Str8 append "can't find client: " named)))
+      ((not (null? table))
+        (if (if (str=? table "root") #f (null? (%bound-table table))) (Str8 append "table " table " doesn't exist")
+          (do (%enter! from) (set! %prefix (if (str=? table "root") #f table)) (%draw-status) (set! %touched #t) ())))
+      (last
+        ((fn (_ s) (if (if (null? s) #t (null? (List find (fn (_ x) (eq? x s)) %sessions))) "can't find last session"
+                     (%switch! c from s ())))
+         (%of c %last-sessions)))
+      ((if next #t previous) (%switch! c from (ring next) ()))
+      (#t
+        ((fn (_ r) (if (str? r) r (%switch! c from (first r) (if (null? (Str8 index-of ":" (if (null? target) "" target))) () (List ref 1 r)))))
+         (%find (lit session) target from))))))
+
+; Client C, shown session FROM, shown session TO instead, at window WI
+; when it is given, its size kept: TO's own client sent away, as attach
+; sends it, for a session has one client.
+(def %switch!
+  (fn (_ c from to wi)
+    (%enter! from)
+    (%flush!)
+    (def cols %cols)
+    (def rows %rows)
+    (unless (eq? from to)
+      (do (set! %client ()) (set! %prefix #f)
+          (%enter! to)
+          (unless (null? %client) (%detach! (Str8 append "[detached (from session " %name ")]")))
+          (set! %client c)
+          (set! %cols cols) (set! %rows rows)
+          (set! %last-sessions (pair (pair c from) (%without c %last-sessions)))
+          (%used! %current)))
+    (unless (null? wi) (%select! wi))
+    (%redraw!)
+    (%settle!)
+    (unless (eq? from to) (%hook! "client-session-changed" (%session-hook)))
+    ()))
 
 ; list-clients' and list-commands' lines, tmux's.
 (def %list-clients-format
@@ -4048,7 +4208,8 @@
           (set! %cwds (%without c %cwds))
           (set! %statuses (%without c %statuses))
           (set! %stdins (%without c %stdins))
-          (set! %clients (%without c %clients))))))
+          (set! %clients (%without c %clients))
+          (set! %last-sessions (%without c %last-sessions))))))
 (def %live? (fn (_ c) (not (null? (List find (fn (_ x) (eq? x c)) %conns)))))
 
 ; The session C is attached to, or nil.

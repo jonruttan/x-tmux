@@ -52,6 +52,7 @@ kill-session
 | `,`                  | rename the window                                  |
 | `&`                  | kill the window, asked first                       |
 | `d`                  | detach: the session stays with the server          |
+| `(` `)` `L`          | the previous session; the next; the one last shown |
 | `:`                  | the command prompt                                 |
 | `C-b`                | a C-b to the pane                                  |
 
@@ -135,6 +136,9 @@ list-commands -F '#{command_list_alias}' list-keys       # -> lsk
 | `list-keys [-1aN] [-T TABLE] [KEY]` | print the bindings, or their notes  |
 | `list-commands [COMMAND]`           | print the commands and their usage  |
 | `show-messages`                     | print the server's log              |
+| `respawn-pane -k [-c DIR] [COMMAND]` | rerun a pane, or with a new command |
+| `respawn-window -k [COMMAND]`       | one pane left in a window, rerun    |
+| `switch-client -t SESSION`          | show the client another session     |
 | `source-file [-q] FILE`             | run a file of commands              |
 | `send-keys [-Hl] [-N COUNT] [-t PANE] KEY ...` | type keys into a pane    |
 | `capture-pane -p [-S START] [-E END]` | print a pane's lines              |

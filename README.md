@@ -67,6 +67,8 @@ The prefix is C-b, and after it, as tmux binds its keys:
     ,     rename the window
     :     the command prompt
     d     detach
+    ( )   the client to the previous session, by name; to the next
+    L     the client to the session it showed last
     [     copy mode
     PgUp  copy mode, a page up; a page down to the bottom leaves it
     ]     paste the newest buffer
@@ -100,7 +102,7 @@ select-pane, last-pane, select-window, next-window, previous-window,
 last-window, rename-window, resize-pane, swap-pane, rotate-window,
 select-layout, next-layout, previous-layout, display-panes, copy-mode,
 paste-buffer, list-buffers, choose-buffer, delete-buffer, set-buffer,
-send-prefix and detach-client, those of the shell below,
+send-prefix, switch-client and detach-client, those of the shell below,
 with command-prompt,
 confirm-before, display-message and those of the configuration below.
 `display-message [-lp] [-d MS] [-F FORMAT] [FORMAT]` shows a format on
@@ -449,6 +451,9 @@ PATH`.  Those that serve scripts:
     join-pane, joinp, move-pane, movep [-dhv] [-s PANE] [-t PANE]
     swap-window, swapw [-d] [-s WINDOW] [-t WINDOW]
     move-window, movew [-adkr] [-s WINDOW] [-t SESSION:INDEX]
+    respawn-pane, respawnp [-k] [-c DIRECTORY] [-e NAME=VALUE] [-t PANE] [COMMAND]
+    respawn-window, respawnw [-k] [-c DIRECTORY] [-e NAME=VALUE] [-t WINDOW] [COMMAND]
+    switch-client, switchc [-lnp] [-c CLIENT] [-t SESSION] [-T TABLE]
 
 A target is tmux's: `SESSION:WINDOW.PANE`, each part left out for the
 current one; `%N` a pane by its id; a session by its name or the
@@ -528,6 +533,27 @@ refuses as tmux refuses: `index in use: N`, `same index: N`, `source
 and target panes must be different`.  join-pane has no -b or -l, and
 swap-window sets off window-unlinked and window-linked, which tmux's
 does not.
+
+respawn-pane runs COMMAND, by `sh -c`, or the command the pane last ran,
+or the shell, in the pane in place of its program: the pane keeps its
+id, number and history, leaves copy mode, its screen cleared.  -c
+starts it in DIRECTORY, which later respawns keep; -e sets NAME=VALUE
+for it alone, and may repeat.  Without -k a pane whose program runs is
+refused, `respawn pane failed: pane S:W.P still active`.  respawn-window
+kills the window's panes but its first and respawns that one over the
+whole window, the window shown and unzoomed, refused as tmux refuses
+without -k.  Their words after the flags are joined into one command
+for `sh -c`, where tmux runs two or more as a program and its
+arguments.
+switch-client shows the client -c names, by its name or terminal, or the
+current one, the session -t names, at its window when one is named;
+-n and -p the session after and before the client's in name order,
+around the end; -l the one it showed before.  A client that leaves a
+session leaves it with no client; the session it goes to, its client
+sent away as attach sends one.  -T makes TABLE the one the client's next
+key is looked up in, then root again, a key the table lacks looked up in
+root; `table T doesn't exist` for one with no bindings.  With no client
+attached, `no current client`.
 
 list-keys writes each binding as the bind-key that makes it, the tables
 in name order and each table's keys in tmux's order of them, the table
@@ -617,7 +643,8 @@ wait-for, pipe-pane, run-shell, if-shell and setw's, set-environment,
 show-environment, set-hook, show-hooks and the hooks going off,
 swap-window, move-window, break-pane and join-pane, show-buffer,
 save-buffer, load-buffer and clear-history, list-keys, list-commands,
-list-clients, show-window-options and show-messages; a file's
+list-clients, show-window-options and show-messages, respawn-pane,
+respawn-window and switch-client's refusals with no client; a file's
 #() and run-shell calling back into the server.
 
 ## Licence
