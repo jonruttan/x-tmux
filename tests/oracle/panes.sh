@@ -1060,6 +1060,22 @@ respawned() {
 	$1 kill-session -t rs
 }
 both "respawn-pane and respawn-window: -k, -c kept, -e, the command kept, their refusals; switch-client with no client" respawned
+linked() {
+	ws() { sleep 1; $1 lsw -t "$2" -F '#I:#W:#{window_panes}:#{window_linked}:#{window_linked_sessions}#{?window_active,*,}' | tr '\n' ' '; echo; }
+	$1 new -d -s la $(sized $1); $1 renamew -t la:0 one; $1 neww -d -t la: -n two
+	$1 new -d -s lb $(sized $1); $1 renamew -t lb:0 bee
+	said $1 linkw -s la:0 -t lb:3; ws $1 la; ws $1 lb
+	said $1 linkw -s la:0 -t lb:0; said $1 linkw -s la:0 -t lb:3; said $1 linkw -d -s la:1 -t lb:
+	said $1 linkw -k -s la:1 -t lb:0; ws $1 lb; said $1 linkw -a -d -s la:0 -t lb:1; ws $1 lb
+	$1 splitw -t lb:3; $1 renamew -t lb:3 shared; ws $1 la
+	$1 display -p -t la:0 '#{window_linked_sessions_list}'
+	said $1 unlinkw -t lb:3; ws $1 lb; said $1 unlinkw -t la:9
+	$1 neww -d -t la:5 -n solo; said $1 unlinkw -t la:5; said $1 unlinkw -k -t la:5
+	said $1 killw -t lb:1; ws $1 la; ws $1 lb
+	said $1 linkw -s la:8 -t lb; said $1 linkw -s nope:0 -t lb; said $1 linkw x
+	$1 kill-session -t lb; ws $1 la; $1 kill-session -t la
+}
+both "link-window -a -d -k, unlink-window, a linked window shared, killed and its session ended, and their refusals" linked
 listed() {
 	$1 bind -T lt a display hi; $1 bind -T lt 'M-"' display 'q;q'; $1 bind -r -T lt b kill-pane
 	$1 bind -N 'a note' -T lt c 'display one; display two'; $1 bind -n F7 new-window
