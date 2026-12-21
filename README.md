@@ -392,7 +392,8 @@ shell, as tmux has it.  The
 names: session_name, session_windows, session_attached,
 session_created; window_index, window_name, window_flags,
 window_active, window_last_flag, window_zoomed_flag, window_panes,
-window_width, window_height; pane_id, pane_index, pane_title (the host,
+window_width, window_height, window_linked, window_linked_sessions,
+window_linked_sessions_list; pane_id, pane_index, pane_title (the host,
 as tmux gives it), pane_current_command, pane_pid, pane_width,
 pane_height, pane_active, pane_in_mode; client_width, client_height,
 client_prefix; host, host_short, pid; in a hook's commands, hook and
@@ -451,18 +452,20 @@ PATH`.  Those that serve scripts:
     join-pane, joinp, move-pane, movep [-dhv] [-s PANE] [-t PANE]
     swap-window, swapw [-d] [-s WINDOW] [-t WINDOW]
     move-window, movew [-adkr] [-s WINDOW] [-t SESSION:INDEX]
+    link-window, linkw [-abdk] [-s WINDOW] [-t SESSION:INDEX]
+    unlink-window, unlinkw [-k] [-t WINDOW]
     respawn-pane, respawnp [-k] [-c DIRECTORY] [-e NAME=VALUE] [-t PANE] [COMMAND]
     respawn-window, respawnw [-k] [-c DIRECTORY] [-e NAME=VALUE] [-t WINDOW] [COMMAND]
     switch-client, switchc [-lnp] [-c CLIENT] [-t SESSION] [-T TABLE]
 
 A target is tmux's: `SESSION:WINDOW.PANE`, each part left out for the
-current one; `%N` a pane by its id; a session by its name or the
-start of only one, `=` asking for the whole name; a window by its number
-or name; a pane by its number, `+` or `-`; a bare word a pane, else a
-window, else a session.  list-windows and list-panes print tmux's lines,
-the layout as tmux 3.8's JSON; send-keys sends a key's bytes as tmux
-does, xterm's modifiers on the cursor and function keys; show-options
-quotes a value as tmux does.
+current one; `%N` a pane by its id; a session or a window by its name
+or the start of only one, `=` asking for the whole name, a window also
+by its number; a pane by its number, `+` or `-`; a bare word a pane,
+else a window, else a session.  list-windows and list-panes print
+tmux's lines, the layout as tmux 3.8's JSON; send-keys sends a key's
+bytes as tmux does, xterm's modifiers on the cursor and function keys;
+show-options quotes a value as tmux does.
 x-tmux gives a session made with -d and no client a status line, so its
 panes have 23 rows where tmux's have 24; list-panes has no
 `history_bytes`; send-keys to a pane in copy mode goes to its program;
@@ -555,6 +558,19 @@ key is looked up in, then root again, a key the table lacks looked up in
 root; `table T doesn't exist` for one with no bindings.  With no client
 attached, `no current client`.
 
+link-window puts a window in a second place, at INDEX or the lowest free
+number, in another session or the same one: the one window, its panes,
+name and layout, shown in each.  -a links it after INDEX and -b at it,
+the windows there moved up; -k unlinks or kills the window at INDEX;
+the window is made current unless -d.  It refuses as tmux refuses,
+`index in use: N`, `same index: N`.  unlink-window takes a window out of
+one session, the session's last window shown; a window linked once is
+refused, `window only linked to one session`, or killed with -k.  A
+session whose last window goes ends.  kill-window kills a linked window
+in every session, and kill-session kills only the windows no other
+session links.  A window linked into sessions of two sizes has the
+layout of the session that laid it out last.
+
 list-keys writes each binding as the bind-key that makes it, the tables
 in name order and each table's keys in tmux's order of them, the table
 and key padded to the widest and `-r` marked when one repeats; -1 the
@@ -641,7 +657,8 @@ against x-tmux and against tmux on a socket of its own, their output,
 messages, status and send-keys' bytes the same, and capture-pane,
 wait-for, pipe-pane, run-shell, if-shell and setw's, set-environment,
 show-environment, set-hook, show-hooks and the hooks going off,
-swap-window, move-window, break-pane and join-pane, show-buffer,
+swap-window, move-window, link-window, unlink-window, break-pane and
+join-pane, show-buffer,
 save-buffer, load-buffer and clear-history, list-keys, list-commands,
 list-clients, show-window-options and show-messages, respawn-pane,
 respawn-window and switch-client's refusals with no client; a file's

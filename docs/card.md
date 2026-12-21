@@ -139,6 +139,8 @@ list-commands -F '#{command_list_alias}' list-keys       # -> lsk
 | `respawn-pane -k [-c DIR] [COMMAND]` | rerun a pane, or with a new command |
 | `respawn-window -k [COMMAND]`       | one pane left in a window, rerun    |
 | `switch-client -t SESSION`          | show the client another session     |
+| `link-window -s WINDOW -t S:INDEX`  | show one window in a second session |
+| `unlink-window [-k] [-t WINDOW]`    | take a linked window out of one     |
 | `source-file [-q] FILE`             | run a file of commands              |
 | `send-keys [-Hl] [-N COUNT] [-t PANE] KEY ...` | type keys into a pane    |
 | `capture-pane -p [-S START] [-E END]` | print a pane's lines              |
@@ -213,7 +215,6 @@ list-commands -F '#{command_list_alias}' list-keys       # -> lsk
 | `list-sessions -F FORMAT` prints the usual line | the format                |
 | a command x-tmux lacks says `not in x-tmux` | runs                          |
 | lacks `find-window` `choose-tree` `clock-mode` | has them                   |
-| lacks `respawn-pane` `switch-client` `link-window` | has them               |
 | `list-keys` lists no copy-mode table        | lists its keys too            |
 | the socket is `/tmp/x-tmux-UID/NAME`        | `/tmp/tmux-UID/NAME`          |
 

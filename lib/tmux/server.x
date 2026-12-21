@@ -89,7 +89,7 @@
 (import tmux/tree tree-enter tree-build tree-key tree-up tree-down tree-resize tree-current tree-tagged tree-screen)
 
 (import x/core/doors str-make str->ptr ptr->str ptr->int int->ptr ptr-ref ptr-set! ptr-ref-word ptr-set-word! ptr-call str-byte-len
-  str-byte-sub str-byte-ref int= ffi-dlopen ffi-dlsym)
+  str-byte-sub str-byte-ref int= ffi-dlopen ffi-dlsym obj-same?)
 (import tmux/num tmux-num tmux-int)
 (def %num tmux-num)
 (def %to-int (fn (_ s) (tmux-int s 10)))
@@ -212,29 +212,161 @@
 
 ; A session: a one-slot list holding its record, the globals above in order.
 (def %current ())
+; A session's record keeps its windows as links, (INDEX . ID), and the
+; windows' fields as it left them, for %enter! to tell when another
+; session that links one of them has changed it; the windows and their
+; panes are the server's, in %store-windows and %store-panes.
 (def %stash!
   (fn (_)
     (unless (null? %current)
       (do (%save-window!)
+          (%store!)
           (%set-first! %current
-            (list %name %created %tree %panes %active %sid %rows %cols %prefix %client %done
-              %windows %window %last %cwd %prompt %message %until %recent %repeat %numbers %env))))))
+            (list %name %created (List map rest %windows) () () %sid %rows %cols %prefix %client %done
+              (List map (fn (_ w) (pair (first w) (%window-id w))) %windows)
+              %window %last %cwd %prompt %message %until %recent %repeat %numbers %env))
+          (when %sweep-due (%sweep!))))))
 (def %enter!
   (fn (_ s)
-    (unless (eq? s %current)
+    (unless (obj-same? s %current)
       (do (%stash!)
           (def r (first s))
-          (set! %name (first r)) (set! %created (List ref 1 r)) (set! %tree (List ref 2 r))
-          (set! %panes (List ref 3 r)) (set! %active (List ref 4 r)) (set! %sid (List ref 5 r))
+          (set! %name (first r)) (set! %created (List ref 1 r)) (set! %sid (List ref 5 r))
           (set! %rows (List ref 6 r)) (set! %cols (List ref 7 r)) (set! %prefix (List ref 8 r))
           (set! %client (List ref 9 r)) (set! %done (List ref 10 r))
-          (set! %windows (List ref 11 r)) (set! %window (List ref 12 r)) (set! %last (List ref 13 r))
+          (set! %windows (List map (fn (_ l) (pair (first l) (%stored-window (rest l)))) (List ref 11 r)))
+          (set! %window (List ref 12 r)) (set! %last (List ref 13 r))
           (set! %cwd (List ref 14 r)) (set! %prompt (List ref 15 r)) (set! %message (List ref 16 r))
           (set! %until (List ref 17 r)) (set! %recent (List ref 18 r)) (set! %repeat (List ref 19 r))
           (set! %numbers (List ref 20 r)) (set! %env (List ref 21 r))
+          (set! %panes (%panes-of %windows))
+          ((fn (_ w) (set! %tree (if (null? w) () (List ref 1 w))) (set! %active (if (null? w) 0 (List ref 2 w))))
+           (%window-at %window))
+          ; a window another session links changed there: drawn again as
+          ; this session settles
+          (unless (%same-all? (List ref 2 r) (List map rest %windows))
+            (set! %repaint-due (pair s %repaint-due)))
           (set! %current s)))))
+
+; Whether lists XS and YS hold the same objects in order.
+(def %same-all?
+  (fn (self xs ys)
+    (match
+      ((null? xs) (null? ys))
+      ((null? ys) #f)
+      ((obj-same? (first xs) (first ys)) (self (rest xs) (rest ys)))
+      (#t #f))))
 (def %record-name (fn (_ s) (first (first s))))
-(def %record-client (fn (_ s) (if (eq? s %current) %client (List ref 9 (first s)))))
+(def %record-client (fn (_ s) (if (obj-same? s %current) %client (List ref 9 (first s)))))
+; Session S's links, (INDEX . ID), the session entered's from its globals.
+(def %record-links
+  (fn (_ s)
+    (if (obj-same? s %current) (List map (fn (_ w) (pair (first w) (%window-id w))) %windows) (List ref 11 (first s)))))
+
+; --- the windows and panes, which sessions link ---------------------------
+
+(def %window-id (fn (_ w) (List ref 10 w)))
+(def %has-id? (fn (_ ids id) (List any? (fn (_ x) (= x id)) ids)))
+
+; Window ID's fields as the store has them.
+(def %stored-window (fn (_ id) (rest (List find (fn (_ e) (= (first e) id)) %store-windows))))
+
+; The panes of windows WS, from the store, in the windows' order.
+(def %panes-of
+  (fn (_ ws)
+    (def ids (List fold (fn (_ acc w) (List append acc (layout-panes (List ref 1 w)))) () ws))
+    (List filter (fn (_ p) (%has-id? ids (%pane-id p))) %store-panes)))
+
+; The session entered's windows and panes written to the store over those
+; it had.
+(def %store!
+  (fn (_)
+    (def wids (List map %window-id %windows))
+    (def pids (List map %pane-id %panes))
+    (set! %store-windows
+      (List append (List map (fn (_ w) (pair (%window-id w) (rest w))) %windows)
+        (List filter (fn (_ e) (not (%has-id? wids (first e)))) %store-windows)))
+    (set! %store-panes
+      (List append %panes (List filter (fn (_ p) (not (%has-id? pids (%pane-id p)))) %store-panes)))))
+
+; The windows no session links and the panes no window holds let go from
+; the store; the session entered is stashed.
+(def %sweep!
+  (fn (_)
+    (set! %sweep-due #f)
+    (def links (List fold (fn (_ acc s) (List append acc (List map rest (List ref 11 (first s))))) () %sessions))
+    (set! %store-windows (List filter (fn (_ e) (%has-id? links (first e))) %store-windows))
+    (def held (List fold (fn (_ acc e) (List append acc (layout-panes (first (rest e))))) () %store-windows))
+    (set! %store-panes (List filter (fn (_ p) (%has-id? held (%pane-id p))) %store-panes))))
+
+; The session holding pane ID, the first that links its window; nil for
+; none.
+(def %holder-of
+  (fn (_ id)
+    (%stash!)
+    (List find
+      (fn (_ s) (List any? (fn (_ l) (%holds? (first (%stored-window (rest l))) id)) (List ref 11 (first s))))
+      %sessions)))
+
+; How many links window ID has, over every session, and in how many
+; sessions.
+(def %links-of
+  (fn (_ id)
+    (%stash!)
+    (List fold
+      (fn (_ acc s) ((fn (_ n) (pair (+ (first acc) n) (+ (rest acc) (if (< 0 n) 1 0))))
+                     (List length (List filter (fn (_ l) (= (rest l) id)) (List ref 11 (first s))))))
+      (pair 0 0) %sessions)))
+
+; Whether a session but the one entered links window ID.
+(def %linked-elsewhere?
+  (fn (_ id)
+    (List any? (fn (_ s) (if (obj-same? s %current) #f (List any? (fn (_ l) (= (rest l) id)) (List ref 11 (first s))))) %sessions)))
+
+; Window I left by the session entered, as unlink-window leaves it: its
+; panes kept for the sessions that link it, unless this one links it at
+; another number too.
+(def %unlink!
+  (fn (_ i)
+    (%save-window!)
+    (%store!)
+    (def id (%window-id (%window-at i)))
+    (unless (List any? (fn (_ w) (if (= (first w) i) #f (= (%window-id w) id))) %windows)
+      ((fn (_ ids)
+         (set! %panes (List filter (fn (_ p) (not (%has-id? ids (%pane-id p)))) %panes))
+         (set! %recent (List filter (fn (_ x) (not (%has-id? ids x))) %recent)))
+       (layout-panes (List ref 1 (%window-at i)))))
+    (%close-window! i)))
+
+; Window I of the session entered gone, as kill-window and link-window -k
+; take one: left when another session links it, else its panes killed.
+(def %drop-window!
+  (fn (_ i)
+    (if (%linked-elsewhere? (%window-id (%window-at i))) (%unlink! i)
+      (List for-each %remove! (layout-panes (if (= i %window) %tree (List ref 1 (%window-at i))))))))
+
+; Window ID's last pane gone: the window left by every session that links
+; it, the session entered entered again after.
+(def %window-gone!
+  (fn (_ id)
+    (def here %current)
+    (%stash!)
+    ; the sessions and numbers that link it, read before any is left
+    (def links
+      (List fold
+        (fn (_ acc s)
+          ((fn (_ is) (if (null? is) acc (List append acc (list (pair s is)))))
+           (List map first (List filter (fn (_ l) (= (rest l) id)) (List ref 11 (first s))))))
+        () %sessions))
+    (List for-each
+      (fn (_ e)
+        (%enter! (first e))
+        (List for-each
+          (fn (_ i) ((fn (_ w) (unless (null? w) (when (= (%window-id w) id) (%unlink! i)))) (%window-at i)))
+          (rest e)))
+      links)
+    (unless (null? here)
+      (when (List any? (fn (_ s) (obj-same? s here)) %sessions) (%enter! here)))))
 
 (def %pane (fn (_ id) (List find (fn (_ p) (= (%pane-id p) id)) %panes)))
 (def %set-pane!
@@ -249,6 +381,11 @@
 (def %ids 0)         ; the next session's id, its name when it is given none
 (def %pane-ids 0)    ; the next pane's id, the N of %N
 (def %window-ids 0)  ; the next window's id, the N of @N
+(def %store-windows ()) ; every window, (ID . FIELDS), FIELDS its record but its index, which is a session's
+(def %store-panes ())   ; every window's panes
+(def %sweep-due #f)  ; whether a window has left a session, so the store may hold ones none links
+(def %repaint-due ()) ; the sessions to draw again as they settle, a window they link changed elsewhere
+(def %read-ids ())   ; the panes read in this round of the loop
 (def %socket-path "") ; the socket listened on, for a pane's TMUX
 (def %started #f)    ; whether a session has been made
 (def %quit #f)
@@ -262,7 +399,7 @@
   (fn (_)
     (%stash!)
     (List append (list %listen) (List map proto-fd %conns)
-      (List fold (fn (_ acc s) (List append acc (List map %pane-fd (List ref 3 (first s))))) () %sessions)
+      (List map %pane-fd %store-panes)
       (%pipe-fds) (%job-fds))))
 
 ; SHELL, or /bin/sh, in CWD on a new pseudo-terminal of COLS x ROWS, in
@@ -432,14 +569,15 @@
     (def w (List find (fn (_ w) (%holds? (List ref 1 w) id)) %windows))
     (def order (List ref 8 w))
     (def tree (layout-remove (List ref 1 w) id))
+    (set! %sweep-due #t)
     (match
-      ((null? tree) (%close-window! (first w)))
+      ((null? tree) (%window-gone! (%window-id w)))
       (#t
         (do (def active (if (= (List ref 2 w) id) (%successor order id (layout-panes tree)) (List ref 2 w)))
-            (set! %windows (List map (fn (_ x) (if (eq? x w) (%laid w tree active) x)) %windows))
+            (set! %windows (List map (fn (_ x) (if (= (%window-id x) (%window-id w)) (%laid x tree active) x)) %windows))
             (%window-set! (first w) 7 #f)
             (%window-set! (first w) 8 (List filter (fn (_ x) (not (= x id))) order))
-            (if (= (first w) %window)
+            (if (= (%window-id w) (%window-id (%window-at %window)))
               (do (set! %tree tree) (set! %active active) (%redraw!))
               (%place! (%window-at (first w)))))))
     p))
@@ -673,6 +811,15 @@
       %panes)
     (set! %panes ())))
 
+; Every pane of every session hung up and reaped, each once, as the server
+; ends.
+(def %hang-up-all!
+  (fn (_)
+    (%stash!)
+    (List for-each (fn (_ p) (%unpipe! (%pane-id p)) (%let-go! p)) %store-panes)
+    (set! %store-panes ())
+    (set! %panes ())))
+
 ; --- windows --------------------------------------------------------------
 
 (def %window-at (fn (_ i) (List find (fn (_ w) (= (first w) i)) %windows)))
@@ -680,16 +827,33 @@
 ; Window W with TREE and ACTIVE.
 (def %laid (fn (_ w tree active) (pair (first w) (pair tree (pair active (rest (rest (rest w))))))))
 
-; The shown window's layout and active pane written back to its record.
+; The shown window's layout and active pane written back to each record
+; of the window, a session may link one at two numbers; a record whose
+; layout and active pane are these already is kept, so a session that
+; links the window sees no change.
 (def %save-window!
   (fn (_)
-    (set! %windows (List map (fn (_ w) (if (= (first w) %window) (%laid w %tree %active) w)) %windows))))
+    ((fn (_ shown)
+       (unless (null? shown)
+         ((fn (_ id)
+            (set! %windows
+              (List map
+                (fn (_ w)
+                  (if (if (= (%window-id w) id) (not (if (obj-same? (List ref 1 w) %tree) (= (List ref 2 w) %active) #f)) #f)
+                    (%laid w %tree %active) w))
+                %windows)))
+          (%window-id shown))))
+     (%window-at %window))))
 
-; Field K of window I's record set to V.
+; Field K of window I's record set to V, in each record of the window.
 (def %window-set!
   (fn (_ i k v)
     (def put (fn (self xs j) (if (= j k) (pair v (rest xs)) (pair (first xs) (self (rest xs) (+ j 1))))))
-    (set! %windows (List map (fn (_ w) (if (= (first w) i) (put w 0) w)) %windows))))
+    ((fn (_ at)
+       (unless (null? at)
+         ((fn (_ id) (set! %windows (List map (fn (_ w) (if (= (%window-id w) id) (put w 0) w)) %windows)))
+          (%window-id at))))
+     (%window-at i))))
 
 ; The window holding pane ID.
 (def %window-of
@@ -750,6 +914,7 @@
 (def %close-window!
   (fn (_ i)
     (%hook! "window-unlinked" (%window-hook (%window-at i)))
+    (set! %sweep-due #t)
     (set! %windows (List filter (fn (_ w) (not (= (first w) i))) %windows))
     (set! %last (List filter (fn (_ x) (not (= x i))) %last))
     (match
@@ -854,7 +1019,7 @@
          (%take-pane! id))))
     (def named (if (null? name) moved (pair (%set-nth (%set-nth (first moved) 3 name) 4 #f) (rest moved))))
     (%enter! s)
-    (%put-window! named i (if show #t (if was (eq? s (first from)) #f)))
+    (%put-window! named i (if show #t (if was (obj-same? s (first from)) #f)))
     ()))
 (def %set-nth (fn (self xs k v) (if (= k 0) (pair v (rest xs)) (pair (first xs) (self (rest xs) (- k 1) v)))))
 
@@ -899,11 +1064,11 @@
     (match
       ((str? a) a)
       ((str? b) b)
-      ((if (eq? (first a) (first b)) (= (List ref 1 a) (List ref 1 b)) #f) ())
+      ((if (obj-same? (first a) (first b)) (= (List ref 1 a) (List ref 1 b)) #f) ())
       (#t
         (do (def ia (List ref 1 a))
             (def ib (List ref 1 b))
-            (def same (eq? (first a) (first b)))
+            (def same (obj-same? (first a) (first b)))
             (%enter! (first a)) (def ca %window)
             (%enter! (first b)) (def cb %window)
             (%enter! (first a)) (def wa (%take-window! ia))
@@ -922,15 +1087,17 @@
 ; tmux's message.
 (def %move-window!
   (fn (_ src dst after kill quiet)
-    (def from (%find (lit window) src %current))
-    (def to (if (str? from) () (%find-index dst %current)))
+    ; both targets read against the session current before either
+    (def base %current)
+    (def from (%find (lit window) src base))
+    (def to (if (str? from) () (%find-index dst base)))
     (match
       ((str? from) from)
       ((str? to) to)
       (#t
         (do (%enter! (first to))
             (def k (match ((null? (rest to)) (%free-index)) (after (+ (rest to) 1)) (#t (rest to))))
-            (def same (if (eq? (first to) (first from)) (= k (List ref 1 from)) #f))
+            (def same (if (obj-same? (first to) (first from)) (= k (List ref 1 from)) #f))
             (def held (if same #f (not (null? (%window-at k)))))
             (match
               ((if same (not after) #f) (Str8 append "same index: " (%num k)))
@@ -938,7 +1105,7 @@
               (#t
                 (do (%enter! (first from))
                     (def i (List ref 1 from))
-                    (def was (if quiet (if (eq? (first to) (first from)) (= %window i) #f) #f))
+                    (def was (if quiet (if (obj-same? (first to) (first from)) (= %window i) #f) #f))
                     ; tmux puts the window in before it takes it out, so the
                     ; shown one goes to the last window, else the one before
                     ; it, wrapping to the highest, which may be this one
@@ -959,6 +1126,40 @@
                     (unless (null? instead) (%show-window! (%window-at instead)))
                     ()))))))))
 
+
+; link-window, as tmux runs it: window SRC, the current one when nil,
+; linked at DST, SESSION:INDEX, the lowest free number when it gives
+; none, and kept where it is; with AFTER the number after it and with
+; BEFORE the number itself, the windows from there moved up; with KILL
+; the window there left first; shown unless QUIET.  Answers nil, or
+; tmux's message.
+(def %link-window!
+  (fn (_ src dst after before kill quiet)
+    ; both targets read against the session current before either
+    (def base %current)
+    (def from (%find (lit window) src base))
+    (def to (if (str? from) () (%find-index dst base)))
+    (match
+      ((str? from) from)
+      ((str? to) to)
+      (#t
+        (do (%enter! (first from))
+            (def id (%window-id (%window-at (List ref 1 from))))
+            (%enter! (first to))
+            (def k (match ((null? (rest to)) (%free-index)) (after (+ (rest to) 1)) (#t (rest to))))
+            (def there (%window-at k))
+            (match
+              ((if (null? there) #f (= (%window-id there) id)) (Str8 append "same index: " (%num k)))
+              ((if (null? there) #f (not (if kill #t (if after #t before)))) (Str8 append "index in use: " (%num k)))
+              (#t
+                (do (unless (null? there) (if (if after #t before) (%shuffle-up! k) (%drop-window! k)))
+                    (%save-window!)
+                    (%store!)
+                    (def w (pair k (%stored-window id)))
+                    ; the window's panes, but those this session holds already
+                    (def ps (List filter (fn (_ p) (not (%has-id? (List map %pane-id %panes) (%pane-id p)))) (%panes-of (list w))))
+                    (%put-window! (pair w ps) k (not quiet))
+                    ()))))))))
 
 ; The window after the shown one, or before it when BACK, wrapping; nil
 ; when the shown one is the only one.
@@ -1193,7 +1394,7 @@
            ((fn (_ s)
               (if (null? s) (missing "pane" target)
                 (do (%enter! s) (%save-window!) (list s (first (%window-of id)) id))))
-            (if (null? id) () (List find (fn (_ s) (not (null? (List find (fn (_ p) (= (%pane-id p) id)) (List ref 3 (first s)))))) %sessions))))
+            (if (null? id) () (%holder-of id))))
          (%count (Str8 sub 1 (- (Str8 length target) 1) target))))
       ((not (null? (at ":")))
         ((fn (_ part)
@@ -1256,13 +1457,19 @@
        (%named text)))))
 
 ; The window TEXT names in the session entered, its index: its number, or
-; its name; nil for none.
+; its whole name, else the one whose name it starts, when only one does;
+; with a leading =, its whole name only.  Nil for none.
 (def %window-named
   (fn (_ text)
     (def t (%less "=" text))
+    (def whole (%prefix? "=" text))
+    (def starts (if (if whole #t (= (Str8 length t) 0)) () (List filter (fn (_ w) (%prefix? t (List ref 3 w))) %windows)))
     ((fn (_ k)
        (if (if (null? k) #f (not (null? (%window-at k)))) k
-         ((fn (_ w) (if (null? w) () (first w))) (List find (fn (_ w) (str=? (List ref 3 w) t)) %windows))))
+         ((fn (_ w) (match ((not (null? w)) (first w))
+                           ((if (null? starts) #f (null? (rest starts))) (first (first starts)))
+                           (#t ())))
+          (List find (fn (_ w) (str=? (List ref 3 w) t)) %windows))))
      (%count t))))
 
 ; The pane TEXT names in window WI of the session entered, its id: its
@@ -1286,16 +1493,14 @@
     (def fields (Str8 split "," tmux))
     (def mine (if (< 2 (List length fields)) (str=? (List ref 1 fields) (%num (Sys getpid))) #f))
     (def id (if (if mine (%prefix? "%" pane) #f) (%count (Str8 sub 1 (- (Str8 length pane) 1) pane)) ()))
-    (def holder
-      (if (null? id) ()
-        (List find (fn (_ s) (not (null? (List find (fn (_ p) (= (%pane-id p) id)) (List ref 3 (first s)))))) %sessions)))
+    (def holder (if (null? id) () (%holder-of id)))
     (match
       ((not (null? holder)) holder)
       ((null? %sessions) ())
       (#t (List ref (- (List length %sessions) 1) %sessions)))))
 
 ; Session S made the one used last.
-(def %used! (fn (_ s) (set! %sessions (List append (List filter (fn (_ x) (not (eq? x s))) %sessions) (list s)))))
+(def %used! (fn (_ s) (set! %sessions (List append (List filter (fn (_ x) (not (obj-same? x s))) %sessions) (list s)))))
 
 ; The directions of the flags D L R U, as layout-beside names them.
 (def %direction
@@ -1937,7 +2142,7 @@
       ((is? "kill-window")
         (window! (fn (_ i) (List for-each %remove! (layout-panes (if (= i %window) %tree (List ref 1 (%window-at i))))))))
       ((is? "kill-session")
-        (session! (fn (_) (List for-each (fn (_ w) (List for-each %remove! (layout-panes (List ref 1 w)))) %windows))))
+        (session! (fn (_) (List for-each (fn (_ i) (unless (null? (%window-at i)) (%drop-window! i))) (List map first %windows)))))
       ((is? "has-session") (session! (fn (_) ())))
       ((is? "rename-session")
         (session!
@@ -2013,7 +2218,7 @@
              (done (%print-lines!
                      (List fold
                        (fn (_ acc s)
-                         (if (if (null? (%record-client s)) #t (if (null? from) #f (not (eq? s from)))) acc
+                         (if (if (null? (%record-client s)) #t (if (null? from) #f (not (obj-same? s from)))) acc
                            (do (%enter! s) (%save-window!)
                                (if (filter %window %active) (List append acc (list (%format (format %list-clients-format)))) acc))))
                        () %sessions)))))
@@ -2078,6 +2283,14 @@
       ((is? "move-window")
         (if (on? "r") (session! (fn (_) (%renumber!)))
           (%move-window! (source) (target) (on? "a") (on? "k") (on? "d"))))
+      ((is? "link-window") (%link-window! (source) (target) (on? "a") (on? "b") (on? "k") (on? "d")))
+      ((is? "unlink-window")
+        (window!
+          (fn (_ i)
+            (match
+              ((< 1 (first (%links-of (%window-id (%window-at i))))) (done (%unlink! i)))
+              ((on? "k") (done (%drop-window! i)))
+              (#t "window only linked to one session")))))
       ((is? "rotate-window") (done (%rotate! (on? "D"))))
       ((is? "select-layout")
         (in-window!
@@ -2264,6 +2477,12 @@
       (List map (fn (_ w) (%laid w (layout-fit (List ref 1 w) %cols (%pane-rows)) (List ref 2 w))) %windows))
     (set! %tree (List ref 1 (%window-at %window)))
     (List for-each %place! %windows)
+    (%repaint!)))
+
+; The client's screen cleared and the shown window's borders and the
+; status line drawn on it, its panes to be rendered.
+(def %repaint!
+  (fn (_)
     (%out (%esc "[0m"))
     (%out (%esc "[2J"))
     (unless (%zoomed?) (List for-each %draw-border (layout-borders %tree 0 0)))
@@ -2420,6 +2639,18 @@
         ((str=? name "window_name") (List ref 3 w))
         ((str=? name "window_flags") (flags))
         ((str=? name "window_active") (yes (= (first w) %window)))
+        ((str=? name "window_linked") (yes (< 1 (first (%links-of (%window-id w))))))
+        ((str=? name "window_linked_sessions") (%num (rest (%links-of (%window-id w)))))
+        ((str=? name "window_linked_sessions_list")
+          ((fn (_ id)
+             (%stash!)
+             ; a session's name once for each link it has, as tmux lists them
+             (Str8 join ","
+               (List fold
+                 (fn (_ acc s)
+                   (List append acc (List map (fn (_ l) (%record-name s)) (List filter (fn (_ l) (= (rest l) id)) (List ref 11 (first s))))))
+                 () %sessions)))
+           (%window-id w)))
         ((str=? name "window_last_flag") (yes last?))
         ((str=? name "window_zoomed_flag") (yes (List ref 7 w)))
         ((str=? name "window_panes") (%num (List length (layout-panes (List ref 1 w)))))
@@ -3263,7 +3494,7 @@
     (%stash!)
     ((fn (_ p) (if (null? p) () (%pane-fd p)))
      (List find (fn (_ p) (= (%pane-id p) id))
-       (List fold (fn (_ acc s) (List append acc (List ref 3 (first s)))) () %sessions)))))
+       %store-panes))))
 
 ; What each pipe's command wrote, READY says, sent to its pane; a pipe
 ; whose command has ended or stopped writing closed; the commands let go
@@ -3349,7 +3580,7 @@
     (def ring
       (fn (_ step)
         (def names (%by-name))
-        (def after ((fn (self xs) (if (null? xs) () (if (eq? (first xs) from) (rest xs) (self (rest xs))))) (if step names (List reverse names))))
+        (def after ((fn (self xs) (if (null? xs) () (if (obj-same? (first xs) from) (rest xs) (self (rest xs))))) (if step names (List reverse names))))
         (if (null? after) (first (if step names (List reverse names))) (first after))))
     (match
       ((null? c) (if (null? named) "no current client" (Str8 append "can't find client: " named)))
@@ -3357,7 +3588,7 @@
         (if (if (str=? table "root") #f (null? (%bound-table table))) (Str8 append "table " table " doesn't exist")
           (do (%enter! from) (set! %prefix (if (str=? table "root") #f table)) (%draw-status) (set! %touched #t) ())))
       (last
-        ((fn (_ s) (if (if (null? s) #t (null? (List find (fn (_ x) (eq? x s)) %sessions))) "can't find last session"
+        ((fn (_ s) (if (if (null? s) #t (null? (List find (fn (_ x) (obj-same? x s)) %sessions))) "can't find last session"
                      (%switch! c from s ())))
          (%of c %last-sessions)))
       ((if next #t previous) (%switch! c from (ring next) ()))
@@ -3374,7 +3605,7 @@
     (%flush!)
     (def cols %cols)
     (def rows %rows)
-    (unless (eq? from to)
+    (unless (obj-same? from to)
       (do (set! %client ()) (set! %prefix #f)
           (%enter! to)
           (unless (null? %client) (%detach! (Str8 append "[detached (from session " %name ")]")))
@@ -3385,7 +3616,7 @@
     (unless (null? wi) (%select! wi))
     (%redraw!)
     (%settle!)
-    (unless (eq? from to) (%hook! "client-session-changed" (%session-hook)))
+    (unless (obj-same? from to) (%hook! "client-session-changed" (%session-hook)))
     ()))
 
 ; list-clients' and list-commands' lines, tmux's.
@@ -3672,7 +3903,7 @@
 ; entered.
 (def %run-for!
   (fn (self c base commands keep)
-    (def live (if (null? base) #f (not (null? (List find (fn (_ s) (eq? s base)) %sessions)))))
+    (def live (if (null? base) #f (not (null? (List find (fn (_ s) (obj-same? s base)) %sessions)))))
     (if live (%enter! base) (do (%stash!) (set! %current ())))
     (set! %asked (not (null? c)))
     (set! %asker c)
@@ -4164,10 +4395,14 @@
 
 ; --- sessions and clients ---------------------------------------------------
 
-; The session entered brought up to date: ended when its last pane has
-; gone, else what changed rendered for its client.
+; The session entered brought up to date: drawn again when a window it
+; links changed in another session, ended when its last pane has gone,
+; else what changed rendered for its client.
 (def %settle!
   (fn (_)
+    (when (List any? (fn (_ x) (obj-same? x %current)) %repaint-due)
+      (do (set! %repaint-due (List filter (fn (_ x) (not (obj-same? x %current))) %repaint-due))
+          (unless %done (do (List for-each %place! %windows) (%repaint!)))))
     (match
       (%done (%end!))
       ((if %touched (not (null? %client)) #f) (do (%render!) (%flush!) (set! %touched #f)))
@@ -4180,7 +4415,9 @@
     (%hang-up!)
     (%hook! "session-closed" (%session-hook))
     (def s %current)
-    (set! %sessions (List filter (fn (_ x) (not (eq? x s))) %sessions))
+    (set! %sessions (List filter (fn (_ x) (not (obj-same? x s))) %sessions))
+    (set! %repaint-due (List filter (fn (_ x) (not (obj-same? x s))) %repaint-due))
+    (set! %sweep-due #t)
     (set! %current ())
     (set! %client ())))
 
@@ -4319,7 +4556,8 @@
 ; Every session ended and the server with them.
 (def %kill!
   (fn (_ c)
-    (List for-each (fn (_ s) (%enter! s) (%detach! "[server exited]") (%hang-up!)) %sessions)
+    (List for-each (fn (_ s) (%enter! s) (%detach! "[server exited]")) %sessions)
+    (%hang-up-all!)
     (%release!)
     (set! %sessions ())
     (set! %current ())
@@ -4394,7 +4632,7 @@
             (List append (list (pair %listen (list (lit in))))
               (List map (fn (_ c) (pair (proto-fd c) (list (lit in)))) %conns)
               (List map %wants
-                (List fold (fn (_ acc s) (List append acc (List map %pane-fd (List ref 3 (first s))))) () %sessions))
+                (List map %pane-fd %store-panes))
               (%pipe-polls)
               (List map (fn (_ fd) (pair fd (list (lit in)))) (%job-fds))))
           ; a message or the panes' numbers to take down or a name to look at
@@ -4406,7 +4644,7 @@
                 (match
                   ((not (null? (List ref 16 r))) #t)
                   ((< 0 (List ref 20 r)) #t)
-                  (#t (not (null? (List find (fn (_ w) (List ref 6 w)) (List ref 11 r)))))))
+                  (#t (List any? (fn (_ fields) (List ref 5 fields)) (List ref 2 r)))))
               %sessions))
           (def ready (Sys poll fds (match (%soon 0) ((if (null? saying) (not (%job-ending?)) #f) 1000) (#t 100))))
           (set! %soon #f)
@@ -4419,12 +4657,22 @@
           (%pipes-heard! ready)
           (when (%jobs-heard! ready) (%go-on!))
           (def tick (if (%status-tick!) #t (%format-news!)))
+          (set! %read-ids ())
           (List for-each
             (fn (_ s)
-              (when (not (null? (List find (fn (_ x) (eq? x s)) %sessions)))
+              (when (not (null? (List find (fn (_ x) (obj-same? x s)) %sessions)))
                 (do (%enter! s)
                     (when (if tick (if %done #f (not (null? %client))) #f) (do (%draw-status) (set! %touched #t)))
-                    (List for-each (fn (_ p) (unless %done (when (%ready-for? ready (%pane-fd p) (lit in)) (%output! p)))) %panes)
+                    ; a pane in a window more than one session links is read
+                    ; once, and the others showing it render it
+                    (List for-each
+                      (fn (_ p)
+                        (unless %done
+                          (when (%ready-for? ready (%pane-fd p) (lit in))
+                            (if (%has-id? %read-ids (%pane-id p))
+                              (when (%holds? %tree (%pane-id p)) (set! %touched #t))
+                              (do (set! %read-ids (pair (%pane-id p) %read-ids)) (%output! p))))))
+                      %panes)
                     (when (if (null? %message) #f (< %until (%micros)))
                       (do (set! %message ()) (%draw-status) (set! %touched #t)))
                     (when (if (< 0 %numbers) (< %numbers (%micros)) #f) (%hide-numbers!))
@@ -4453,7 +4701,7 @@
     (set! %env-global (List fold (fn (_ acc text) ((fn (_ e) (%env-set acc (first e) (List ref 1 e) #f)) (%env-entry text))) () (Sys environ)))
     (%configure! files)
     (guard (e ()) (%serve))
-    (List for-each (fn (_ s) (%enter! s) (%hang-up!)) %sessions)
+    (%hang-up-all!)
     (guard (e ()) (File unlink path))
     0))
 

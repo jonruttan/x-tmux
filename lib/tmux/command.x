@@ -79,7 +79,7 @@
         ("copy-mode" "eu" "" 0 0) ("delete-buffer" "" "b" 0 0) ("detach-client" "" "" 0 0)
         ("display-message" "aCIlNpv" "cdFt" 0 1)
         ("display-panes" "" "" 0 0) ("has-session" "" "t" 0 0) ("if-shell" "bF" "t" 2 3) ("join-pane" "dhv" "st" 0 0)
-        ("kill-pane" "" "t" 0 0) ("kill-session" "" "t" 0 0) ("kill-window" "" "t" 0 0)
+        ("kill-pane" "" "t" 0 0) ("kill-session" "" "t" 0 0) ("kill-window" "" "t" 0 0) ("link-window" "abdk" "st" 0 0)
         ("last-pane" "" "" 0 0) ("last-window" "" "" 0 0) ("list-buffers" "r" "FfO" 0 0) ("list-clients" "" "Fft" 0 0)
         ("list-commands" "" "F" 0 1) ("list-keys" "1aN" "PT" 0 1) ("list-panes" "as" "Fft" 0 0)
         ("list-windows" "a" "Fft" 0 0) ("load-buffer" "" "b" 1 1) ("move-pane" "dhv" "st" 0 0) ("move-window" "adkr" "st" 0 0) ("new-window" "d" "nt" 0 0)
@@ -95,7 +95,7 @@
         ("show-environment" "ghs" "t" 0 1) ("show-hooks" "gpw" "t" 0 1)
         ("show-messages" "" "" 0 0) ("show-options" "gqsvw" "t" 0 1) ("show-window-options" "gv" "t" 0 1)
         ("source-file" "q" "" 1 -1) ("split-window" "hv" "t" 0 0)
-        ("swap-pane" "DU" "" 0 0) ("swap-window" "d" "st" 0 0) ("switch-client" "lnp" "ctT" 0 0) ("unbind-key" "anq" "T" 0 1) ("wait-for" "LSU" "" 1 1))))
+        ("swap-pane" "DU" "" 0 0) ("swap-window" "d" "st" 0 0) ("switch-client" "lnp" "ctT" 0 0) ("unbind-key" "anq" "T" 0 1) ("unlink-window" "k" "t" 0 0) ("wait-for" "LSU" "" 1 1))))
 
 (def %char (fn (_ s i) (Str8 sub i 1 s)))
 (import x/core/doors str-byte-len str-byte-sub str-byte-ref int/ int%)
@@ -365,6 +365,7 @@
         ("kill-server" . "")
         ("kill-session" . "[-aCg] [-f filter] [-t target-session]")
         ("kill-window" . "[-a] [-f filter] [-t target-window]")
+        ("link-window" . "[-abdk] [-s src-window] [-t dst-window]")
         ("last-pane" . "[-deZ] [-t target-window]")
         ("last-window" . "[-t target-session]")
         ("list-buffers" . "[-F format] [-f filter] [-O order]")
@@ -415,6 +416,7 @@
         ("swap-window" . "[-d] [-s src-window] [-t dst-window]")
         ("switch-client" . "[-ElnprZ] [-c target-client] [-t target-session] [-T key-table] [-O order]")
         ("unbind-key" . "[-anq] [-T key-table] key")
+        ("unlink-window" . "[-k] [-t target-window]")
         ("wait-for" . "[-ELSUlv] [-F format] [-w waiter] name"))))
 
 ; The commands x-tmux runs, in tmux's order.
