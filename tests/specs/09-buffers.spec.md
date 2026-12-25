@@ -2,7 +2,8 @@
 # @weight 1
 
 tmux/paste, the paste buffers as tmux 3.8's paste.c keeps them, and
-tmux/tree, the list buffer mode draws, as its mode-tree.c draws one.
+tmux/tree, the list buffer mode and tree mode draw, as its mode-tree.c
+draws one.
 Each case is what tmux 3.8 gives for the same buffers: their names and
 order from `list-buffers`, a sample as it writes one, and the list as
 `choose-buffer` draws it in an 80x24 pane.  In a case's string, ^ is ESC.
@@ -118,3 +119,74 @@ order from `list-buffers`, a sample as it writes one, and the list as
 ```
 ---
     ("b0" "b2" "")
+
+## the tree
+
+choose-tree's list: a session's windows under it while it is open, a
+window's panes under it, as `choose-tree` draws them for two sessions, a
+of two windows, the second of two panes, and b of one.
+
+### each child led by tmux's branch, the lines down from a parent that is not the last, an open item's - and a shut one's +
+
+```tmux
+(import tmux/tree tree-start tree-screen)
+(def items
+  (list (list "a" "a" "2 windows (attached)"
+          (list (list "a0" "0" "one*" (list (list "p0" "0" "bash*" () #f #t)) #t #t)
+                (list "a1" "1" "two" (list (list "p1" "0" "bash-" () #f #t) (list "p2" "1" "bash*" () #f #t)) #t #t))
+          #t #f)
+        (list "b" "b" "1 windows" (list (list "b0" "0" "bee*" (list (list "p3" "0" "bash*" () #f #t)) #f #t)) #t #f)))
+(def t (tree-start (fn (_ o r) items) (fn (_ tag cols rows) ()) 24 80 (list 'index 'name) () #f 'normal "preview" "a0"))
+(write (List map (fn (_ r) (Str8 trim-right (vt-row (tree-screen t) r))) (list 0 1 2 3 4 5 6 7 8 12)))
+```
+---
+    ("(0) - a: 2 windows (attached)" "(1) ├─→ - 0: one*" "(2) │   └─→ 0: bash*" "(3) └─→ - 1: two" "(4)     ├─→ 0: bash-" "(5)     └─→ 1: bash*" "(6) - b: 1 windows" "(7) └─→ + 0: bee*" "" "┌ 0 (sort: index) (view: preview) ─────────────────────────────────────────────┐")
+
+### Right opens a shut item and Left shuts an open one; Left on a child shuts its parent and selects it; M-- shuts every top item and M-+ opens them
+
+```tmux
+(import tmux/tree tree-enter tree-key tree-screen tree-current)
+(def items
+  (list (list "a" "a" "2 windows" (list (list "a0" "0" "one*" () #f #t) (list "a1" "1" "two" () #f #t)) #t #f)
+        (list "b" "b" "1 windows" (list (list "b0" "0" "bee*" () #f #t)) #f #f)))
+(def t (tree-enter (fn (_ o r) items) (fn (_ tag cols rows) ()) 24 80 (list 'index 'name) () #f 'normal))
+(def key (fn (_ t k) (first (tree-key t k))))
+(def row (fn (_ t r) (Str8 trim-right (vt-row (tree-screen t) r))))
+(def opened (key (key t "End") "Right"))
+(def parent (key (key t "Down") "Left"))
+(def shut (key t "M--"))
+(write (list (row opened 3) (row opened 4) (tree-current opened) (row (key opened "Left") 4) (row parent 0) (row parent 1)
+  (tree-current parent) (row shut 1) (row (key shut "M-+") 4)))
+```
+---
+    ("(3) - b: 1 windows" "(4) └─→ 0: bee*" "b" "" "(0) + a: 2 windows" "(1) + b: 1 windows" "a" "(1) + b: 1 windows" "(4) └─→ 0: bee*")
+
+### tagging an item lets go of the tags below it; a tagged name has a *; a tag kept when the items are built again, new lists
+
+```tmux
+(import tmux/tree tree-enter tree-key tree-build tree-screen tree-tagged)
+(def items
+  (list (list "a" "a" "2 windows" (list (list "a0" "0" "one*" () #f #t) (list "a1" "1" "two" () #f #t)) #t #f)))
+(def t (tree-enter (fn (_ o r) items) (fn (_ tag cols rows) ()) 24 80 (list 'index 'name) () #f 'normal))
+(def key (fn (_ t k) (first (tree-key t k))))
+(def one (key (key t "Down") "t"))
+(def top (key (key (key one "Up") "Up") "t"))
+(def fresh (tree-enter (fn (_ o r) (list (list (list 0 1) "s" "x"))) (fn (_ tag cols rows) ()) 24 80 (list 'index) () #f 'normal))
+(write (list (tree-tagged one) (Str8 trim-right (vt-row (tree-screen one) 1)) (tree-tagged top) (Str8 trim-right (vt-row (tree-screen top) 0))
+  (tree-tagged (tree-build (key fresh "t")))))
+```
+---
+    (("a0") "(1) ├─→ 0*: one*" ("a") "(0) - a*: 2 windows" ((0 1)))
+
+### a preview drawn by a procedure, given the box's first row and column
+
+```tmux
+(import tmux/tree tree-enter tree-screen)
+(def esc (first (spec-bytes "^")))
+(def seen ())
+(def show (fn (_ tag cols rows) (fn (_ row col) (set! seen (list tag cols rows row col)) (Str8 append esc "[14;3Hat " tag))))
+(def t (tree-enter (fn (_ o r) (list (list "s" "s" "x"))) show 24 80 (list 'index) () #f 'normal))
+(write (list seen (Str8 trim-right (vt-row (tree-screen t) 13))))
+```
+---
+    (("s" 76 10 13 2) "│ at s                                                                         │")

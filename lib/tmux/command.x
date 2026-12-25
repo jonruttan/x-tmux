@@ -75,7 +75,7 @@
 ; many arguments it takes, -1 for no limit.
 (def %commands
   (lit (("bind-key" "nr" "NT" 1 -1) ("break-pane" "d" "nst" 0 0) ("capture-pane" "aCeJNpq" "ESt" 0 0) ("choose-buffer" "NrZ" "FfO" 0 1)
-        ("clear-history" "H" "t" 0 0) ("command-prompt" "" "Ip" 0 1) ("confirm-before" "" "p" 1 1)
+        ("choose-tree" "NrswZ" "FfOt" 0 1) ("clear-history" "H" "t" 0 0) ("command-prompt" "" "Ip" 0 1) ("confirm-before" "" "p" 1 1)
         ("copy-mode" "eu" "" 0 0) ("delete-buffer" "" "b" 0 0) ("detach-client" "" "" 0 0)
         ("display-message" "aCIlNpv" "cdFt" 0 1)
         ("display-panes" "" "" 0 0) ("has-session" "" "t" 0 0) ("if-shell" "bF" "t" 2 3) ("join-pane" "dhv" "st" 0 0)
@@ -95,7 +95,7 @@
         ("show-environment" "ghs" "t" 0 1) ("show-hooks" "gpw" "t" 0 1)
         ("show-messages" "" "" 0 0) ("show-options" "gqsvw" "t" 0 1) ("show-window-options" "gv" "t" 0 1)
         ("source-file" "q" "" 1 -1) ("split-window" "hv" "t" 0 0)
-        ("swap-pane" "DU" "" 0 0) ("swap-window" "d" "st" 0 0) ("switch-client" "lnp" "ctT" 0 0) ("unbind-key" "anq" "T" 0 1) ("unlink-window" "k" "t" 0 0) ("wait-for" "LSU" "" 1 1))))
+        ("swap-pane" "DU" "" 0 0) ("swap-window" "d" "st" 0 0) ("switch-client" "lnpZ" "ctT" 0 0) ("unbind-key" "anq" "T" 0 1) ("unlink-window" "k" "t" 0 0) ("wait-for" "LSU" "" 1 1))))
 
 (def %char (fn (_ s i) (Str8 sub i 1 s)))
 (import x/core/doors str-byte-len str-byte-sub str-byte-ref int/ int%)
@@ -350,6 +350,7 @@
         ("break-pane" . "[-abdPW] [-F format] [-n window-name] [-s src-pane] [-t dst-window] [-x width] [-y height] [-X x-position] [-Y y-position]")
         ("capture-pane" . "[-aCeFHIJLMNpPqRT] [-b buffer-name] [-E end-line] [-S start-line] [-t target-pane]")
         ("choose-buffer" . "[-kNrZ] [-F format] [-f filter] [-K key-format] [-O sort-order] [-t target-pane] [template]")
+        ("choose-tree" . "[-GhikNrswyZ] [-F format] [-f filter] [-K key-format] [-O sort-order] [-t target-pane] [template]")
         ("clear-history" . "[-H] [-t target-pane]")
         ("command-prompt" . "[-1CbeFiklNP] [-I inputs] [-p prompts] [-t target-client] [-T prompt-type] [template]")
         ("confirm-before" . "[-by] [-c confirm-key] [-p prompt] [-t target-client] command")

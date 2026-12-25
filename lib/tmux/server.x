@@ -71,7 +71,7 @@
 (import x/sys/date)
 (import tmux/format format-expand format-time format-true?)
 (import vt/vt vt-make vt-make-history vt-feed! vt-render! vt-out vt-cursor vt-size vt-origin! vt-touch! vt-carry
-  vt-cursor-shown? vt-cursor-keys? vt-bracketed? vt-history vt-now! vt-alternate)
+  vt-cursor-shown? vt-cursor-keys? vt-bracketed? vt-history vt-now! vt-alternate vt-line vt-line-attr vt-style)
 (import tmux/capture capture-range capture-lines)
 (import vt/jit vt-jit!)
 (import tmux/copy copy-enter copy-resize copy-view copy-origin! copy-touch! copy-cursor copy-position
@@ -86,10 +86,10 @@
   proto-fields)
 (import tmux/paste paste-empty paste-buffers paste-name paste-data paste-created paste-size paste-named paste-top
   paste-free paste-add paste-set paste-rename paste-sorted paste-sample paste-shown)
-(import tmux/tree tree-enter tree-build tree-key tree-up tree-down tree-resize tree-current tree-tagged tree-screen)
+(import tmux/tree tree-enter tree-start tree-build tree-key tree-up tree-down tree-resize tree-current tree-tagged tree-screen)
 
 (import x/core/doors str-make str->ptr ptr->str ptr->int int->ptr ptr-ref ptr-set! ptr-ref-word ptr-set-word! ptr-call str-byte-len
-  str-byte-sub str-byte-ref int= ffi-dlopen ffi-dlsym obj-same?)
+  str-byte-sub str-byte-ref int= int/ ffi-dlopen ffi-dlsym obj-same?)
 (import tmux/num tmux-num tmux-int)
 (def %num tmux-num)
 (def %to-int (fn (_ s) (tmux-int s 10)))
@@ -1383,9 +1383,13 @@
                 ((null? wi) (missing "window" (%less "=" wt)))
                 ((null? pt) (list s wi (List ref 2 (%window-at wi))))
                 (#t ((fn (_ id) (if (null? id) (missing "pane" pt) (list s wi id))) (%pane-in wi pt))))))))
+    ; WINDOW.PANE, an empty PANE the window's active one
     (def window-dot
       (fn (_ s text)
-        ((fn (_ dot) (if (null? dot) (in s text ()) (in s (Str8 sub 0 dot text) (Str8 sub (+ dot 1) (- (Str8 length text) (+ dot 1)) text))))
+        ((fn (_ dot)
+           (if (null? dot) (in s text ())
+             ((fn (_ pt) (in s (Str8 sub 0 dot text) (if (= (Str8 length pt) 0) () pt)))
+              (Str8 sub (+ dot 1) (- (Str8 length text) (+ dot 1)) text))))
          (Str8 index-of "." text))))
     (match
       ((null? target) (in base "" ()))
@@ -1482,6 +1486,10 @@
     (match
       ((str=? text "+") (%after order active order))
       ((str=? text "-") (%after (List reverse order) active order))
+      ; %ID, a pane of the window's by its id
+      ((%prefix? "%" text)
+        ((fn (_ id) (if (if (null? id) #f (not (null? (List find (fn (_ x) (= x id)) order)))) id ()))
+         (%count (%less "%" text))))
       (#t ((fn (_ k) (if (if (null? k) #t (<= (List length order) k)) () (List ref k order))) (%count text))))))
 
 ; The session a command from the shell is run in: the one holding the
@@ -1659,6 +1667,7 @@
       "bind -N \"Select the previously current window\" l last-window"
       "bind -N \"Select the next window\" n next-window" "bind -N \"Select the next pane\" o select-pane -t :.+"
       "bind -N \"Select the previous window\" p previous-window" "bind -N \"Display pane numbers\" q display-panes"
+      "bind -N \"Choose a session from a list\" s choose-tree -Zs" "bind -N \"Choose a window from a list\" w choose-tree -Zw"
       "bind -N \"Kill the active pane\" x confirm-before -p \"kill-pane #P? (y/n)\" kill-pane"
       "bind -N \"Zoom the active pane\" z resize-pane -Z"
       "bind -N \"Swap the active pane with the pane above\" \\{ swap-pane -U"
@@ -2108,6 +2117,16 @@
                      (if (on? "f") (command-flag flags "f") ()) (format %choose-format)
                      (if (null? args) %choose-command (first args))))))
          (if (on? "O") (%sort-order (command-flag flags "O")) ())))
+      ((is? "choose-tree")
+        ((fn (_ order)
+           (if (if (null? order) (on? "O") #f) "invalid sort order"
+             (pane!
+               (fn (_ id wi)
+                 (%choose-tree! id wi (if (null? order) (lit index) order) (on? "r") (on? "N") (on? "Z")
+                   (match ((on? "s") (lit session)) ((on? "w") (lit window)) (#t (lit pane)))
+                   (if (on? "f") (command-flag flags "f") ()) (format %tree-format)
+                   (if (null? args) %tree-command (first args)))))))
+         (if (on? "O") (%tree-order (command-flag flags "O")) ())))
       ((is? "command-prompt")
         (done (%command-prompt! (command-flag flags "p") (command-flag flags "I") (if (null? args) () (first args)))))
       ((is? "confirm-before")
@@ -2667,6 +2686,14 @@
         ((str=? name "pane_width") (%num (List ref 3 rect)))
         ((str=? name "pane_height") (%num (List ref 2 rect)))
         ((str=? name "pane_active") (yes (= id (List ref 2 w))))
+        ; tmux's window_pane_printable_flags: * the active pane, - the one
+        ; before it, Z a zoomed one
+        ((str=? name "pane_flags")
+          (Str8 append (if (= id (List ref 2 w)) "*" "")
+            (if (= id ((fn (_ x) (if (null? x) -1 x))
+                       (List find (fn (_ x) (if (= x (List ref 2 w)) #f (%holds? (List ref 1 w) x))) %recent)))
+              "-" "")
+            (if (if (List ref 7 w) (= id (List ref 2 w)) #f) "Z" "")))
         ((str=? name "pane_in_mode") (yes (%in-mode? p)))
         ((str=? name "client_width") (%num %cols))
         ((str=? name "client_height") (%num %rows))
@@ -2990,12 +3017,13 @@
 
 ; --- buffer mode ----------------------------------------------------------
 
-; A buffer mode is (TREE ZOOMED COMMAND GEN): ZOOMED whether choosing
-; zoomed the window, to put it back as the mode ends, COMMAND what Enter
-; runs, %% the buffer's name, GEN the store's %paste-gen it was built at.
+; A buffer mode, or choose-tree's tree mode, is (TREE ZOOMED COMMAND GEN
+; KIND): ZOOMED whether choosing zoomed the window, to put it back as the
+; mode ends, COMMAND what Enter runs, %% the buffer's name or the item's
+; target, GEN the store's %paste-gen it was built at, KIND buffer or tree.
 (def %choose-format "#{t/p:buffer_created}: #{buffer_sample}")
 (def %choose-command "paste-buffer -p -b '%%'")
-(def %choose-with (fn (_ m t) (list t (List ref 1 m) (List ref 2 m) %paste-gen)))
+(def %choose-with (fn (_ m t) (list t (List ref 1 m) (List ref 2 m) %paste-gen (List ref 4 m))))
 
 ; choose-buffer, tmux's: the active pane into buffer mode, unless there
 ; are no buffers.  The list is sorted by ORDER, REVERSED, and shows the
@@ -3022,7 +3050,7 @@
           (%set-pane! (%with-choose p
                         (list (tree-enter build show (List ref 2 rect) (List ref 3 rect) (lit (creation name size))
                                 order reversed (if off (lit off) (lit normal)))
-                          zoomed command %paste-gen)))
+                          zoomed command %paste-gen (lit buffer))))
           (%choose-touch! (%pane %active))
           (%name-due! %window)))))
 
@@ -3032,11 +3060,13 @@
     (if (null? (tree-current t)) (%choose-end! p)
       (do (%set-pane! (%with-choose p (%choose-with (%pane-choose p) t)))
           (%choose-touch! (%pane (%pane-id p)))))))
-; Pane P's buffer mode built again if the store has changed since it was.
+; Pane P's buffer mode built again if the store has changed since it was;
+; its tree mode always, for the sessions change unseen.
 (def %choose-fresh!
   (fn (_ p)
     (def m (%pane-choose p))
-    (unless (if (null? m) #t (= (List ref 3 m) %paste-gen)) (%choose-set! p (tree-build (first m))))))
+    (unless (if (null? m) #t (if (eq? (List ref 4 m) (lit tree)) #f (= (List ref 3 m) %paste-gen)))
+      (%choose-set! p (tree-build (first m))))))
 ; Pane P's buffer mode's screen at the pane's place, drawn whole.
 (def %choose-touch!
   (fn (_ p)
@@ -3081,6 +3111,12 @@
     (match
       ((List ref 1 r) (%choose-end! p))
       ((null? left) (%choose-set! p t))
+      ; tree mode's Enter runs its command on the item's target, tmux's
+      ; window_tree_key; its other keys are the tree's
+      ((eq? (List ref 4 m) (lit tree))
+        (if (str=? left "Enter")
+          ((fn (_ target) (%choose-end! p) (unless (null? target) (run! (list target)))) (%tree-target (tree-current t)))
+          (%choose-set! p t)))
       ((if (str=? left "Enter") #t (str=? left "p")) (do (%choose-end! p) (run! (list (tree-current t)))))
       ((str=? left "P") (do (%choose-end! p) (run! (tree-tagged t))))
       ((str=? left "d") (%paste-done! p (delete! t (tree-current t))))
@@ -3091,6 +3127,261 @@
   (fn (_ p t)
     (%paste-set! %paste)
     (%choose-set! p (tree-build t))))
+
+; --- choose-tree ------------------------------------------------------------
+
+; A tree item's line, tmux's WINDOW_TREE_DEFAULT_FORMAT with its light
+; grey written white, and without a pane's title, which here is always
+; the host's; its preview's labels, tmux's tree-mode-preview-format; and
+; the command Enter runs.
+(def %tree-format
+  (Str8 append "#{?pane_format,#{pane_current_command}#[fg=white]#{pane_flags},"
+    "#{?window_format,#{window_name}#[fg=white]#{window_flags},"
+    "#[fg=white]#{session_windows} windows#{?session_attached, (attached),}}}"))
+(def %tree-label "#{?pane_format,#{pane_index}:#{pane_title},#{window_index}:#{window_name}}")
+(def %tree-command "switch-client -Zt '%%'")
+; A sort order of choose-tree's by tmux's name, or nil.
+(def %tree-order
+  (fn (_ s)
+    ((fn (_ e) (if (null? e) () (rest e)))
+     (List find (fn (_ e) (str=? (first e) (Str8 downcase s))) (list (pair "index" (lit index)) (pair "name" (lit name)))))))
+
+; FORMAT expanded for window WI and pane ID of the session entered, as
+; the item of KIND, session, window or pane, that a tree has.
+(def %tree-expand
+  (fn (_ format kind wi id)
+    (def look (%look (%window-at wi) id))
+    (def yes (fn (_ k) (if (eq? kind k) "1" "0")))
+    (format-expand format
+      (fn (_ name)
+        (match
+          ((str=? name "session_format") (yes (lit session)))
+          ((str=? name "window_format") (yes (lit window)))
+          ((str=? name "pane_format") (yes (lit pane)))
+          (#t (look name)))))))
+; TEXT's runs for tmux/tree, (TEXT . SGR), each #[STYLE] in it laid over
+; the plain style, SGR nil where it is the plain style.
+(def %styled-runs
+  (fn (_ text)
+    (def own (%sgr %plain))
+    (List reverse
+      (List fold
+        (fn (_ acc c)
+          (def sgr (if (str=? (first c) own) () (first c)))
+          (if (if (null? acc) #f (equal? (rest (first acc)) sgr))
+            (pair (pair (Str8 append (first (first acc)) (rest c)) sgr) (rest acc))
+            (pair (pair (rest c) sgr) acc)))
+        () (%cells text %plain %plain)))))
+
+; The session whose id is SID, or nil.
+(def %session-id (fn (_ sid) (%stash!) (List find (fn (_ s) (= (List ref 5 (first s)) sid)) %sessions)))
+; F's answer, F run with the session SID's entered, the one entered now
+; entered again after.
+(def %in-session
+  (fn (_ sid f)
+    (def home %current)
+    ((fn (_ s)
+       (if (null? s) ()
+         (do (%enter! s) (%save-window!)
+             ((fn (_ x) (unless (null? home) (%enter! home)) x) (f)))))
+     (%session-id sid))))
+
+; choose-tree's items: every session's, by ORDER, REVERSED, a session's
+; windows under it, a window's panes under it, the panes FILTER is true
+; for and the windows and sessions holding them, all when it is true for
+; none, each's line FORMAT; a session shut when SHUT is session, a window
+; when it is session or window.  A session's tag is (0 SID), a window's
+; (1 SID INDEX), a pane's (2 SID INDEX ID).
+(def %tree-items
+  (fn (_ order reversed filter format shut)
+    (%stash!)
+    (def home %current)
+    (def turned (fn (_ xs) (if reversed (List reverse xs) xs)))
+    (def before? (fn (_ a b) (< (%int (ptr-call %c-strcmp (str->ptr a) (str->ptr b))) 0)))
+    (def by-name (fn (_ xs name) (if (eq? order (lit name)) (List sort (fn (_ a b) (before? (name a) (name b))) xs) xs)))
+    (def kept? (fn (_ wi id) (if (null? filter) #t (format-true? (%tree-expand filter (lit pane) wi id)))))
+    (def window
+      (fn (_ w)
+        (def wi (first w))
+        (def panes (List filter (fn (_ id) (kept? wi id)) (List ref 8 w)))
+        (if (null? panes) ()
+          (list (list 1 %sid wi) (%num wi) (%styled-runs (%tree-expand format (lit window) wi (List ref 2 w)))
+            ; by name tmux sorts panes by title, the host's for each here,
+            ; so they keep their order, turned about or not
+            ((if (eq? order (lit name)) (fn (_ xs) xs) turned)
+             (List map (fn (_ id) (list (list 2 %sid wi id) (%num (%index-of id (List ref 8 w)))
+                                    (%styled-runs (%tree-expand format (lit pane) wi id)) () #f #t))
+               panes))
+            (eq? shut (lit pane)) #t))))
+    (def session
+      (fn (_ s)
+        (%enter! s)
+        (%save-window!)
+        (def windows (List filter (fn (_ x) (not (null? x))) (List map window (by-name %windows (fn (_ w) (List ref 3 w))))))
+        (if (null? windows) ()
+          (list (list 0 %sid) %name (%styled-runs (%tree-expand format (lit session) %window %active)) (turned windows)
+            (not (eq? shut (lit session))) #f))))
+    (def items
+      (turned (List filter (fn (_ x) (not (null? x)))
+                (List map session
+                  (if (eq? order (lit name)) (by-name %sessions %record-name)
+                    (List sort (fn (_ a b) (< (List ref 5 (first a)) (List ref 5 (first b)))) %sessions))))))
+    (unless (null? home) (%enter! home))
+    (if (if (null? items) (not (null? filter)) #f) (%tree-items order reversed () format shut) items)))
+
+; What Enter runs choose-tree's command on for the item TAG: tmux's
+; window_tree_get_target, =SESSION:, =SESSION:INDEX., or
+; =SESSION:INDEX.%ID.
+(def %tree-target
+  (fn (_ tag)
+    ((fn (_ s)
+       (if (null? s) ()
+         (Str8 append "=" (%record-name s) ":"
+           (match
+             ((= (first tag) 0) "")
+             ((= (first tag) 1) (Str8 append (%num (List ref 2 tag)) "."))
+             (#t (Str8 append (%num (List ref 2 tag)) ".%" (%num (List ref 3 tag))))))))
+     (%session-id (List ref 1 tag)))))
+
+; The preview of the item TAG in COLS x ROWS: a procedure answering the
+; text that draws it at ROW and COL, tmux's window_tree_draw.
+(def %tree-show
+  (fn (_ tag cols rows)
+    (fn (_ row col)
+      ((fn (_ x) (if (null? x) "" x))
+       (%in-session (List ref 1 tag)
+         (fn (_)
+           (def w (%window-at (if (= (first tag) 0) %window (List ref 2 tag))))
+           (match
+             ((null? w) "")
+             ((= (first tag) 0)
+               (%side-by-side (List map first %windows) %window row col cols rows
+                 (fn (_ wi) (List ref 2 (%window-at wi)))
+                 (fn (_ wi) (%tree-expand %tree-label (lit window) wi (List ref 2 (%window-at wi))))))
+             ((= (first tag) 1)
+               (%side-by-side (List ref 8 w) (List ref 2 w) row col cols rows (fn (_ id) id)
+                 (fn (_ id) (%tree-expand %tree-label (lit pane) (first w) id))))
+             (#t (%pane-shot (List ref 3 tag) row col cols rows)))))))))
+
+; ITEMS, windows or panes, CURRENT the shown one, side by side in SX x
+; SY at ROW and COL, as tmux's window_tree_draw_session and
+; window_tree_draw_window lay them: each the preview of PANE-OF's pane,
+; LABEL-OF's label over it in red for the current one and blue for the
+; rest, a line between them, < and > where some are left out.
+(def %side-by-side
+  (fn (_ items current row col sx sy pane-of label-of)
+    (def border "0;37;40")
+    (def total (List length items))
+    (def visible (if (< (int/ sx total) 24) (%max 1 (int/ sx 24)) total))
+    (def at (%index-of current items))
+    (def start (match ((< at visible) 0) ((<= (- total visible) at) (- total visible)) (#t (- at (int/ visible 2)))))
+    (def end (+ start visible))
+    (def edges (fn (_ l r) (if (if (if l r #f) (<= sx 6) #f) #f (if (if (if l #t r) (<= sx 3) #f) #f #t))))
+    (def left (if (edges (< 0 start) (< end total)) (< 0 start) #f))
+    (def right (if (edges (< 0 start) (< end total)) (< end total) #f))
+    (def room (- sx (if (if left right #f) 6 (if (if left #t right) 3 0))))
+    (def each (int/ room visible))
+    (def remaining (- room (* visible each)))
+    (def vline (fn (_ c) (Str8 join "" (List map (fn (_ r) (Str8 append (%goto (+ row r) c) (%esc (Str8 append "[" border "m")) (%vbar))) (%upto sy)))))
+    (if (= each 0) ""
+      (Str8 append
+        (if left (Str8 append (vline (+ col 2)) (%goto (+ row (int/ sy 2)) col) "<") "")
+        (if right (Str8 append (vline (+ col (- sx 3))) (%goto (+ row (int/ sy 2)) (+ col (- sx 1))) ">") "")
+        (Str8 join ""
+          (List map
+            (fn (_ i)
+              (def item (List ref (+ start i) items))
+              (def last (= (+ start i) (- end 1)))
+              (def offset (+ (if left 3 0) (* i each)))
+              (def width (if last (+ each remaining) (- each 1)))
+              (Str8 append (%esc "[0m") (%pane-shot (pane-of item) row (+ col offset) width sy)
+                (%label-box row (+ col offset) width sy border (Str8 append border (if (= item current) ";31" ";34")) (label-of item))
+                (if last "" (vline (+ col (+ offset width))))))
+            (%upto visible)))
+        (%esc "[0m")))))
+(def %upto (fn (_ n) ((fn (self k) (if (<= n k) () (pair k (self (+ k 1))))) 0)))
+
+; LABEL in a box at the middle of SX x SY at ROW and COL, tmux's
+; window_tree_draw_label: the box in style BORDER, the label in STYLE.
+(def %label-box
+  (fn (_ row col sx sy border style label)
+    (def text (if (< (- sx 4) (Str8 length label)) (Str8 sub 0 (- sx 4) label) label))
+    (def width (Str8 length text))
+    (def ox (int/ (+ (- sx width) 1) 2))
+    (def oy (int/ (+ sy 1) 2))
+    (def bar (Str8 join "" (List map (fn (_ k) (%hbar)) (%upto (+ width 2)))))
+    ; the corners U+250C, U+2510, U+2514, U+2518 by their last byte
+    (def corner (fn (_ b) (Str8 append (%byte 226) (%byte 148) (%byte b))))
+    (if (if (< sx 5) #t (if (< sy 3) #t (= width 0))) ""
+      (Str8 append (%esc (Str8 append "[" border "m"))
+        (%goto (+ row (- oy 1)) (+ col (- ox 2))) (corner 140) bar (corner 144)
+        (%goto (+ row oy) (+ col (- ox 2))) (%vbar) (Str8 pad-right (+ width 2) #\space "") (%vbar)
+        (%goto (+ row (+ oy 1)) (+ col (- ox 2))) (corner 148) bar (corner 152)
+        (%goto (+ row oy) (+ col ox)) (%esc (Str8 append "[" style "m")) text (%esc "[0m")))))
+
+; Pane ID's screen in NX x NY at ROW and COL, tmux's screen_write_preview:
+; from the top left, or about the cursor when it is shown, the cursor's
+; cell drawn reversed.
+(def %pane-shot
+  (fn (_ id row col nx ny)
+    (def p (%pane id))
+    (if (null? p) ""
+      (do (def h (%pane-screen p))
+          (def sy (first (vt-size h)))
+          (def sx (rest (vt-size h)))
+          (def shown (vt-cursor-shown? h))
+          (def cursor (vt-cursor h))
+          (def place
+            (fn (_ c n size)
+              (def from (if shown (if (< c (int/ n 3)) 0 (- c (int/ n 3))) 0))
+              (if (if shown (< size (+ from n)) #f) (if (< size n) 0 (- size n)) from)))
+          (def px (place (rest cursor) nx sx))
+          (def py (place (first cursor) ny sy))
+          (def base (vt-history h))
+          (def to (+ px (%min nx (- sx px))))
+          (def cell-sgr (fn (_ line c) (%esc (Str8 append "[" (vt-style h (vt-line-attr h line c)) "m"))))
+          (def line-text
+            (fn (_ line)
+              ((fn (self c acc)
+                 (if (<= to c) acc
+                   ((fn (_ a)
+                      (def stop ((fn (more k) (if (if (< k to) (= (vt-line-attr h line k) a) #f) (more (+ k 1)) k)) c))
+                      (self stop (Str8 append acc (cell-sgr line c) (vt-line h line c stop))))
+                    (vt-line-attr h line c))))
+               px "")))
+          (Str8 append
+            (Str8 join "" (List map (fn (_ r) (Str8 append (%goto (+ row r) col) (line-text (+ base (+ py r))))) (%upto (%min ny (- sy py)))))
+            (if (if shown (if (< (rest cursor) to) (< (first cursor) (+ py ny)) #f) #f)
+              ((fn (_ line)
+                 (Str8 append (%goto (+ row (- (first cursor) py)) (+ col (- (rest cursor) px)))
+                   (%esc (Str8 append "[" (vt-style h (vt-line-attr h line (rest cursor))) ";7m"))
+                   ((fn (_ s) (if (= (str-byte-len s) 0) " " s)) (vt-line h line (rest cursor) (+ (rest cursor) 1)))))
+               (+ base (first cursor)))
+              "")
+            (%esc "[0m"))))))
+
+; choose-tree, tmux's: pane ID of window WI into tree mode, its items
+; sorted by ORDER, REVERSED, shut and selected as tmux shuts and selects
+; them for KIND, session, window or pane, with a preview unless OFF;
+; ZOOM zooms the window for it.
+(def %choose-tree!
+  (fn (_ id wi order reversed off zoom kind filter format command)
+    (def w (%window-at wi))
+    (def start
+      (match
+        ((eq? kind (lit session)) (list 0 %sid))
+        ((eq? kind (lit window)) (list 1 %sid wi))
+        ((= 1 (List length (layout-panes (List ref 1 w)))) (list 1 %sid wi))
+        (#t (list 2 %sid wi id))))
+    (def zoomed (if zoom (if (%zoomed?) #f (< 1 (List length (%order)))) #f))
+    (when zoomed (%zoom!))
+    (def p (%pane id))
+    (def rect (%pane-rect p))
+    (def t (tree-start (fn (_ o r) (%tree-items o r filter format kind)) %tree-show (List ref 2 rect) (List ref 3 rect)
+             (lit (index name)) order reversed (if off (lit off) (lit normal)) "preview" start))
+    (%set-pane! (%with-choose (%pane id) (list t zoomed command %paste-gen (lit tree))))
+    (%choose-touch! (%pane id))
+    (%name-due! %window)))
 
 ; TEMPLATE with NAME put for its %% or %1, tmux's cmd_template_replace: in
 ; quotes, a ' written '\'' for %%, a " \ $ ; ~ led by a backslash for %%%.
@@ -3592,9 +3883,27 @@
                      (%switch! c from s ())))
          (%of c %last-sessions)))
       ((if next #t previous) (%switch! c from (ring next) ()))
+      ; the target's pane made its window's active one, the window's zoom
+      ; kept with -Z
       (#t
-        ((fn (_ r) (if (str? r) r (%switch! c from (first r) (if (null? (Str8 index-of ":" (if (null? target) "" target))) () (List ref 1 r)))))
+        ((fn (_ r)
+           (if (str? r) r
+             ((fn (_ x) (if (str? x) x (%switch-pane! (List ref 2 r) (not (null? (command-flag flags "Z"))))))
+              (%switch! c from (first r) (if (null? (Str8 index-of ":" (if (null? target) "" target))) () (List ref 1 r))))))
          (%find (lit session) target from))))))
+; Pane ID made the shown window's active pane, when it holds it, as
+; switch-client makes a target's; its zoom put back first, and again
+; after when KEEP.
+(def %switch-pane!
+  (fn (_ id keep)
+    (unless (if (null? id) #t (if (= id %active) #t (not (%holds? %tree id))))
+      (do (def zoomed (if keep (%zoomed?) #f))
+          (%unzoom!)
+          (%activate! id)
+          (when zoomed (%zoom!))
+          (%name-due! %window)
+          (set! %touched #t)))
+    ()))
 
 ; Client C, shown session FROM, shown session TO instead, at window WI
 ; when it is given, its size kept: TO's own client sent away, as attach
