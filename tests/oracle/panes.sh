@@ -523,6 +523,28 @@ tmux send-keys -t "$s" C-b -
 sleep 1
 check "buffers -- C-b - deletes the newest automatic one" "$(xb lsb -F '#{buffer_name}' | head -1)" "oracle-named"
 
+# tree: C-b w lists the sessions open and their windows shut under them,
+# the selected row the shown window's, its preview titled with its index;
+# a line's key switches the client to its item
+xb new -d -s oracle-tree
+tmux send-keys -t "$s" 'clear' Enter
+sleep 1
+tmux send-keys -t "$s" C-b w
+wait_for '(view: preview)'
+check "tree -- C-b w: the first session, attached, with its windows" "$(row 1 | grep -c '^(0) - 0: [0-9]* windows (attached)$')" "1"
+check "tree -- the other session open, its window shut, the last" \
+	"$(screen | grep -A1 ') - oracle-tree: 1 windows$' | sed 's/^([0-9]) //')" "- oracle-tree: 1 windows
+└─→ + 0: $W*"
+check "tree -- the shown window's row selected, the preview titled with its index" \
+	"$(yellow 1)$(screen | grep -cF '┌ 0 (sort: index) (view: preview) ─')" "11"
+k=$(screen | grep -A1 ') - oracle-tree: 1 windows$' | tail -1 | sed 's/^(\([0-9]\)).*/\1/')
+tmux send-keys -t "$s" "$k"
+sleep 1
+check "tree -- a line's key switches the client to its window" "$(xb lsc -F '#{client_session}')" "oracle-tree"
+xb switchc -t 0
+xb kill-session -t oracle-tree
+wait_for "[0] 0:$W*"
+
 # the screen as the copy checks left it, for attach's
 tmux send-keys -t "$s" 'clear; echo still-here' Enter
 wait_for 'still-here'

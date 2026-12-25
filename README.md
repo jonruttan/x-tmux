@@ -69,6 +69,7 @@ The prefix is C-b, and after it, as tmux binds its keys:
     d     detach
     ( )   the client to the previous session, by name; to the next
     L     the client to the session it showed last
+    s w   choose a session, or a window, from a tree of them all
     [     copy mode
     PgUp  copy mode, a page up; a page down to the bottom leaves it
     ]     paste the newest buffer
@@ -102,7 +103,8 @@ select-pane, last-pane, select-window, next-window, previous-window,
 last-window, rename-window, resize-pane, swap-pane, rotate-window,
 select-layout, next-layout, previous-layout, display-panes, copy-mode,
 paste-buffer, list-buffers, choose-buffer, delete-buffer, set-buffer,
-send-prefix, switch-client and detach-client, those of the shell below,
+choose-tree, send-prefix, switch-client and detach-client, those of the
+shell below,
 with command-prompt,
 confirm-before, display-message and those of the configuration below.
 `display-message [-lp] [-d MS] [-F FORMAT] [FORMAT]` shows a format on
@@ -132,6 +134,34 @@ it is active again; every window's layout follows the terminal's size,
 the change spread over its panes as tmux spreads it.  A window ends with
 its last pane, a session with its last window, and the server with its
 last session.
+
+    choose-tree [-NrswZ] [-F FORMAT] [-f FILTER] [-O ORDER] [-t PANE] [TEMPLATE]
+
+`choose-tree`, C-b `s` and `w`, lists every session over the pane, its
+windows under it and their panes under them, each line led by the key
+that picks it and the session's window count, the window's name and
+flags, or the pane's command and flags.  `-s` starts with the sessions
+shut, `-w` with the windows shut, and the selection on the pane's
+session, its window, or with neither the pane, or its window when it is
+the window's only one.  The box under the list previews the selected
+one: a pane's screen, a window's panes side by side, a session's
+windows side by side, each labelled, in red for the active one, as
+tmux draws them.  The list takes choose-buffer's keys, and:
+
+    Right +, Left -          open the item, or shut it or go to its parent
+    M-+ M--                  open, or shut, every session
+    Enter, or its key        switch to it, as TEMPLATE, `switch-client -Zt '%%'`
+    O r                      sort by index or name, or turn it about
+
+`%%` is the item's target, `=SESSION:`, `=SESSION:WINDOW.` or
+`=SESSION:WINDOW.%PANE`, and `switch-client` to a pane makes it active,
+`-Z` keeping a zoomed window zoomed.  `-f` keeps the panes its filter
+is true for and what holds them, `-F` is each line's text after the
+name, and the formats have `session_format`, `window_format`,
+`pane_format` and `pane_flags`.  The `activity` and `z` orders, `-G`
+`-h` `-i` `-k` `-K` `-y`, killing with `x` `X`, marking, the `:`
+prompt, `<` `>` scrolling the preview, the `H` and `i` keys, and the
+preview following a pane's changes until a key are not here.
 
 ## Copy mode
 
