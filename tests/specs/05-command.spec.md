@@ -92,6 +92,14 @@ message is the one tmux 3.8 shows on its status line for the same line.
 ---
     "command split-window: unknown flag -x""|""command detach-client: unknown flag -x""|""command select-pane: -t expects an argument""|""command kill-window: -t expects an argument""|""command rename-window: too few arguments (need at least 1)""|""command rename-window: too many arguments (need at most 1)""|"
 
+### a flag given twice kept twice, a value for each, and the words after the first argument its arguments
+
+```tmux
+(write (command-parse "popup -EE -e A=1 -e B=2 -w 50% top -d"))
+```
+---
+    (#t (("display-popup" (("E" . #t) ("E" . #t) ("e" . "A=1") ("e" . "B=2") ("w" . "50%")) ("top" "-d"))))
+
 ### a value looked up
 
 ```tmux
@@ -138,3 +146,11 @@ message is the one tmux 3.8 shows on its status line for the same line.
 ```
 ---
     ("[-H] [-t target-pane]" "[-1aN] [-P prefix-string][-T key-table] [key]" "" "lsk" ())
+
+### display-popup's usage without -c, the client x-tmux has one of a session
+
+```tmux
+(write (list (command-usage "display-popup") (command-alias "display-popup")))
+```
+---
+    ("[-BCEkN] [-b border-lines] [-d start-directory] [-e environment] [-h height] [-s style] [-S border-style] [-t target-pane] [-T title] [-w width] [-x position] [-y position] [shell-command [argument ...]]" "popup")

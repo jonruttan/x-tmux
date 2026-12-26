@@ -113,10 +113,10 @@ the same keys and files.
 ### a command of tmux's that x-tmux does not run reads
 
 ```tmux
-(write (command-read "display-popup -E 'echo hi'"))
+(write (command-read "find-window -C 'a b'"))
 ```
 ---
-    (#t ((1 "display-popup" #f ("-E" "echo hi"))))
+    (#t ((1 "find-window" #f ("-C" "a b"))))
 
 ### a key's commands: one word read as a line, or words split by ;
 

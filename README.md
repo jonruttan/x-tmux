@@ -103,7 +103,7 @@ select-pane, last-pane, select-window, next-window, previous-window,
 last-window, rename-window, resize-pane, swap-pane, rotate-window,
 select-layout, next-layout, previous-layout, display-panes, copy-mode,
 paste-buffer, list-buffers, choose-buffer, delete-buffer, set-buffer,
-choose-tree, send-prefix, switch-client and detach-client, those of the
+choose-tree, display-popup, send-prefix, switch-client and detach-client, those of the
 shell below,
 with command-prompt,
 confirm-before, display-message and those of the configuration below.
@@ -162,6 +162,26 @@ name, and the formats have `session_format`, `window_format`,
 `-h` `-i` `-k` `-K` `-y`, killing with `x` `X`, marking, the `:`
 prompt, `<` `>` scrolling the preview, the `H` and `i` keys, and the
 preview following a pane's changes until a key are not here.
+
+    display-popup, popup [-BCEkN] [-b LINES] [-d DIR] [-e NAME=VALUE] [-h ROWS] [-s STYLE]
+        [-S STYLE] [-t PANE] [-T TITLE] [-w COLS] [-x X] [-y Y] [COMMAND [ARGUMENT...]]
+
+`display-popup` runs COMMAND, or the shell, on its own terminal in a box
+over the client's screen, half its size and in its middle unless `-h`
+and `-w` give a size, as a number or a percentage, and `-x` and `-y` a
+place: a number, a format, or tmux's letters `C` the middle, `R` and
+`P` the pane's right and left, `P` its bottom, `S` the status line.
+Every key goes to the program, the prefix too; Escape or C-c closes the
+box.  `-E` closes it as the program ends, `-EE` only when it ends with
+status 0, and `-k` at any key once it has ended.  `-T` titles the box,
+`-b` draws it in `single`, `double`, `heavy`, `simple`, `rounded` or
+`padded` lines, `-B` with none, `-s` and `-S` colour it and its border,
+and `-C` closes it.  Asked again while one shows, it changes that one's
+title, colours, lines and closing.  The command that asked waits until
+the box closes, a shell leaving with the program's status, or 129 when
+it closed first.  The client's detaching or switching closes it.  `-c`,
+the mouse, dragging and resizing it, and the `M` and `W` places are not
+here.
 
 ## Copy mode
 
@@ -383,6 +403,9 @@ options, with tmux's defaults:
     mode-keys           emacs, or vi when VISUAL or EDITOR is vi's
     message-limit       1000, the server's messages show-messages keeps
     message-style       bg=yellow,fg=black
+    popup-border-lines  single
+    popup-border-style  bg=black,fg=white, for tmux's dark grey and light grey
+    popup-style         bg=black,fg=white, for tmux's dark grey and white
     status              on, or off: the panes have every row; set
                         status without a value turns it over
     status-interval     15, seconds between the status line's drawings

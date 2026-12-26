@@ -71,7 +71,8 @@
 (import x/sys/date)
 (import tmux/format format-expand format-time format-true?)
 (import vt/vt vt-make vt-make-history vt-feed! vt-render! vt-out vt-cursor vt-size vt-origin! vt-touch! vt-carry
-  vt-cursor-shown? vt-cursor-keys? vt-bracketed? vt-history vt-now! vt-alternate vt-line vt-line-attr vt-style)
+  vt-cursor-shown? vt-cursor-keys? vt-bracketed? vt-history vt-now! vt-alternate vt-line vt-line-attr vt-style
+  vt-style-fg vt-style-bg)
 (import tmux/capture capture-range capture-lines)
 (import vt/jit vt-jit!)
 (import tmux/copy copy-enter copy-resize copy-view copy-origin! copy-touch! copy-cursor copy-position
@@ -209,6 +210,7 @@
 (def %numbers 0)     ; until when the panes' numbers show, in microseconds since the epoch, or 0
 (def %touched #f)    ; whether there is something to render
 (def %env ())        ; the session's environment, as %env-global is the server's
+(def %popup ())      ; the popup over the client, a Vector as %popup! makes it, or nil
 
 ; A session: a one-slot list holding its record, the globals above in order.
 (def %current ())
@@ -224,7 +226,7 @@
           (%set-first! %current
             (list %name %created (List map rest %windows) () () %sid %rows %cols %prefix %client %done
               (List map (fn (_ w) (pair (first w) (%window-id w))) %windows)
-              %window %last %cwd %prompt %message %until %recent %repeat %numbers %env))
+              %window %last %cwd %prompt %message %until %recent %repeat %numbers %env %popup))
           (when %sweep-due (%sweep!))))))
 (def %enter!
   (fn (_ s)
@@ -238,7 +240,7 @@
           (set! %window (List ref 12 r)) (set! %last (List ref 13 r))
           (set! %cwd (List ref 14 r)) (set! %prompt (List ref 15 r)) (set! %message (List ref 16 r))
           (set! %until (List ref 17 r)) (set! %recent (List ref 18 r)) (set! %repeat (List ref 19 r))
-          (set! %numbers (List ref 20 r)) (set! %env (List ref 21 r))
+          (set! %numbers (List ref 20 r)) (set! %env (List ref 21 r)) (set! %popup (List ref 22 r))
           (set! %panes (%panes-of %windows))
           ((fn (_ w) (set! %tree (if (null? w) () (List ref 1 w))) (set! %active (if (null? w) 0 (List ref 2 w))))
            (%window-at %window))
@@ -400,13 +402,14 @@
     (%stash!)
     (List append (list %listen) (List map proto-fd %conns)
       (List map %pane-fd %store-panes)
-      (%pipe-fds) (%job-fds))))
+      (%pipe-fds) (%job-fds) (%popup-fds))))
 
 ; SHELL, or /bin/sh, in CWD on a new pseudo-terminal of COLS x ROWS, in
 ; %env-merged's environment with TERM screen, HOME the server's when it
 ; has none, as tmux gives a pane one, and TMUX and TMUX_PANE as tmux sets
 ; them for pane ID: the socket, the server's pid and the session's id,
-; and the pane's; PWD CWD as given, as tmux sets it.  With COMMAND, the
+; and the pane's, none for a popup's, ID nil; PWD CWD as given, as tmux
+; sets it.  With COMMAND, the
 ; shell runs it with -c; EXTRA, NAME=VALUE entries, set over the rest,
 ; one without = left out as tmux leaves it.  Answers (PID . MASTER), the
 ; master non-blocking, or nil.
@@ -422,7 +425,7 @@
               ((fn (_ e) (unless (if (null? e) #t (null? (List ref 1 e))) (Sys setenv "HOME" (List ref 1 e)))) (%env-find %env-global "HOME")))
             (Sys setenv "TERM" "screen")
             (Sys setenv "TMUX" tmux)
-            (Sys setenv "TMUX_PANE" (Str8 append "%" (%num id)))
+            (if (null? id) (Sys unsetenv "TMUX_PANE") (Sys setenv "TMUX_PANE" (Str8 append "%" (%num id))))
             (List for-each
               (fn (_ text) ((fn (_ e) (when (< (str-byte-len (first e)) (str-byte-len text)) (Sys setenv (first e) (List ref 1 e)))) (%env-entry text)))
               extra)
@@ -817,6 +820,7 @@
   (fn (_)
     (%stash!)
     (List for-each (fn (_ p) (%unpipe! (%pane-id p)) (%let-go! p)) %store-panes)
+    (List for-each (fn (_ s) (unless (null? (List ref 22 (first s))) (%popup-let-go! (List ref 22 (first s))))) %sessions)
     (set! %store-panes ())
     (set! %panes ())))
 
@@ -1700,6 +1704,8 @@
 ; (DEFAULT LOW and HIGH numbers), choice (LOW the choices), string or
 ; style.  A choice of off and on without a value is turned over.
 (def %window-format "#I:#W#{?window_flags,#{window_flags}, }")
+; popup-border-lines' choices, in tmux's order.
+(def %popup-lines-names (lit ("single" "double" "heavy" "simple" "rounded" "padded" "none")))
 (def %option-specs
   (list (list "display-panes-time" (lit number) 1000 1 2147483647)
     (list "display-time" (lit number) 750 0 2147483647)
@@ -1707,6 +1713,9 @@
     (list "message-limit" (lit number) 1000 0 2147483647)
     (list "message-style" (lit style) "bg=yellow,fg=black" () ())
     (list "mode-keys" (lit choice) "emacs" (lit ("emacs" "vi")) ())
+    (list "popup-border-lines" (lit choice) "single" %popup-lines-names ())
+    (list "popup-border-style" (lit style) "bg=black,fg=white" () ())
+    (list "popup-style" (lit style) "bg=black,fg=white" () ())
     (list "prefix" (lit key) "C-b" () ())
     (list "repeat-time" (lit number) 500 0 2000000)
     (list "status" (lit choice) "on" (lit ("off" "on")) ())
@@ -2326,7 +2335,10 @@
                    layout-names 0))))))
       ((is? "next-layout") (done (%next-layout!)))
       ((is? "previous-layout") (done (%previous-layout!)))
-      ((is? "display-panes") (done (%show-numbers!)))
+      ((is? "display-panes") (done (when (null? %popup) (%show-numbers!))))
+      ((is? "display-popup")
+        ((fn (_ r) (if (str? r) r (%popup! flags args (List ref 1 r) (List ref 2 r))))
+         (%find (lit pane) (target) %current)))
       ((is? "copy-mode") (done (do (%copy! (if (on? "u") #t (on? "e"))) (when (on? "u") (%copy-do! (lit page-up))))))
       ((is? "paste-buffer")
         ((fn (_ name)
@@ -2496,10 +2508,11 @@
       (List map (fn (_ w) (%laid w (layout-fit (List ref 1 w) %cols (%pane-rows)) (List ref 2 w))) %windows))
     (set! %tree (List ref 1 (%window-at %window)))
     (List for-each %place! %windows)
+    (unless (null? %popup) (%popup-fit! %popup))
     (%repaint!)))
 
 ; The client's screen cleared and the shown window's borders and the
-; status line drawn on it, its panes to be rendered.
+; status line drawn on it, its panes and its popup to be rendered.
 (def %repaint!
   (fn (_)
     (%out (%esc "[0m"))
@@ -2813,6 +2826,12 @@
         (when (if (null? c) #f (< 0 n)) (do (%draw-matches p c) (%draw-selection p c) (%draw-position p c))))
       (%shown))
     (when (< 0 %numbers) (%draw-numbers))
+    (if (null? %popup) (%render-cursor!) (do (%draw-popup! %popup) (%out (%popup-cursor %popup))))))
+
+; The terminal's cursor where the active pane's, its mode's or the
+; question's is, shown unless that is hidden.
+(def %render-cursor!
+  (fn (_)
     (def p (%pane %active))
     (def c
       (match
@@ -3383,6 +3402,366 @@
     (%choose-touch! (%pane id))
     (%name-due! %window)))
 
+; --- display-popup ------------------------------------------------------------
+
+; A popup, tmux's: a command on its own pseudo-terminal in a box over the
+; client's screen, every key the client types going to it while it
+; shows.  A Vector: 0 its program's pid, -1 once that has ended; 1 the
+; terminal's master, -1 once its output has ended; 2 its screen; 3 where
+; the box is, (ROW COL ROWS COLS); 4 where it was asked to be, the same,
+; which a smaller client cuts; 5 its title; 6 how it closes, of exit (as
+; its program ends), exit-zero (as it ends with status 0) and any-key (at
+; any key once it has ended); 7 the status it closes with, 129, SIGHUP's,
+; until its program ends; 8 and 9 its -s and -S styles, or nil; 10 its
+; border's lines, a choice of popup-border-lines; 11 the run waiting for
+; it to close, or nil.  Each render draws it again over what the panes
+; and the status line drew.
+
+; Every session's popup's master that is open.
+(def %popup-fds
+  (fn (_)
+    (List fold
+      (fn (_ acc s)
+        ((fn (_ pu) (if (if (null? pu) #t (< (Vector ref 1 pu) 0)) acc (pair (Vector ref 1 pu) acc))) (List ref 22 (first s))))
+      () %sessions)))
+; Whether popup PU's output has ended and its program has not.
+(def %popup-ending? (fn (_ pu) (if (null? pu) #f (if (< (Vector ref 1 pu) 0) (< 0 (Vector ref 0 pu)) #f))))
+
+; The rows and columns inside a box of ROWS x COLS with LINES, (ROWS .
+; COLS): the whole box for none.
+(def %popup-inner
+  (fn (_ lines rows cols) (if (str=? lines "none") (pair rows cols) (pair (- rows 2) (- cols 2)))))
+
+; OPTION's style with GIVEN laid over the plain style, its default the
+; option's: their colours, no attributes, as tmux takes a popup's.
+(def %popup-state
+  (fn (_ option given)
+    (def base ((fn (_ s) (list (first s) (List ref 1 s) ())) (%option-style option %plain)))
+    (if (null? given) base
+      ((fn (_ s) (if (null? s) base (list (first s) (List ref 1 s) ()))) (%style-on %plain given base)))))
+
+; The box's characters for LINES: top left, across, top right, down,
+; bottom left and bottom right, each of U+25xx by its last two bytes.
+(def %popup-glyphs
+  (fn (_ lines)
+    (def u (fn (_ a b) (Str8 append (%byte 226) (%byte a) (%byte b))))
+    (match
+      ((str=? lines "double") (list (u 149 148) (u 149 144) (u 149 151) (u 149 145) (u 149 154) (u 149 157)))
+      ((str=? lines "heavy") (list (u 148 143) (u 148 129) (u 148 147) (u 148 131) (u 148 151) (u 148 155)))
+      ((str=? lines "rounded") (list (u 149 173) (u 148 128) (u 149 174) (u 148 130) (u 149 176) (u 149 175)))
+      ((str=? lines "simple") (lit ("+" "-" "+" "|" "+" "+")))
+      ((str=? lines "padded") (lit (" " " " " " " " " " " ")))
+      (#t (list (u 148 140) (u 148 128) (u 148 144) (u 148 130) (u 148 148) (u 148 152))))))
+
+; VALUE read as tmux's args_percentage reads a size: a number from 1 to
+; MOST, or a percentage of MOST; the number, or what is wrong with it.
+(def %popup-size
+  (fn (_ value most)
+    (def n (str-byte-len value))
+    (def pct (if (< 0 n) (= (ptr-ref (str->ptr value) (- n 1) 1) 37) #f))
+    (def k (%signed (if pct (Str8 sub 0 (- n 1) value) value)))
+    (match
+      ((null? k) "invalid")
+      ((if pct (< k 0) #f) "too small")
+      (#t ((fn (_ v) (match ((< v 1) "too small") ((< most v) "too large") (#t v))) (if pct (int/ (* most k) 100) k))))))
+; The popup's size for -h H and -w W, half the client's each when not
+; given: (ROWS . COLS), or tmux's message.
+(def %popup-sizes
+  (fn (_ h w)
+    ((fn (_ rows)
+       (if (str? rows) (Str8 append "height " rows)
+         ((fn (_ cols) (if (str? cols) (Str8 append "width " cols) (pair rows cols)))
+          (if (null? w) (int/ %cols 2) (%popup-size w %cols)))))
+     (if (null? h) (int/ %rows 2) (%popup-size h %rows)))))
+
+; Where a popup of ROWS x COLS goes for -x X and -y Y, tmux's
+; cmd_display_menu_get_popup_pos, Y its bottom row: C, the default, the
+; middle; R and P the right and the left of pane ID of window WI, and P
+; its bottom; S the status line; L where the last menu was, as none has
+; been; else a format, popup_centre_x and the others in it.  On the
+; client, (ROW . COL).
+(def %popup-place
+  (fn (_ x y rows cols wi id)
+    (def rect (%pane-rect (%pane id)))
+    (def below (fn (_ n) (%num (if (<= %rows n) (- %rows rows) n))))
+    (def names
+      (List append
+        (list (pair "popup_width" (%num cols)) (pair "popup_height" (%num rows))
+          (pair "popup_centre_x" (%num (%max 0 (- (int/ (- %cols 1) 2) (int/ cols 2)))))
+          (pair "popup_centre_y" (below (+ (int/ (- %rows 1) 2) (int/ rows 2))))
+          (pair "popup_last_x" "0") (pair "popup_last_y" (%num rows))
+          (pair "popup_pane_top" (below (+ (first rect) rows)))
+          (pair "popup_pane_bottom" (%num (+ (first rect) (List ref 2 rect))))
+          (pair "popup_pane_left" (%num (List ref 1 rect)))
+          (pair "popup_pane_right" (%num (%max 0 (- (+ (List ref 1 rect) (List ref 3 rect)) cols)))))
+        (if (%status?) (list (pair "popup_status_line_y" (%num (- %rows 1)))) ())))
+    (def look (%look (%window-at wi) id))
+    (def number
+      (fn (_ text)
+        ((fn (_ k) (if (null? k) 0 k))
+         (%signed
+           (format-expand text
+             (fn (_ name) ((fn (_ hit) (if (null? hit) (look name) (rest hit))) (List find (fn (_ n) (str=? (first n) name)) names))))))))
+    (def col
+      ((fn (_ n) (match ((<= %cols (+ n cols)) (- %cols cols)) ((< n 0) 0) (#t n)))
+       (number
+         (match
+           ((if (null? x) #t (str=? x "C")) "#{popup_centre_x}")
+           ((str=? x "R") "#{popup_pane_right}")
+           ((str=? x "P") "#{popup_pane_left}")
+           ((str=? x "M") "#{popup_mouse_centre_x}")
+           ((str=? x "L") "#{popup_last_x}")
+           ((str=? x "W") "#{popup_window_status_line_x}")
+           (#t x)))))
+    (def row
+      ((fn (_ n) (match ((<= %rows (+ n rows)) (- %rows rows)) ((< n 0) 0) (#t n)))
+       ((fn (_ n) (if (< n rows) 0 (- n rows)))
+        (number
+          (match
+            ((if (null? y) #t (str=? y "C")) "#{popup_centre_y}")
+            ((str=? y "P") "#{popup_pane_bottom}")
+            ((str=? y "M") "#{popup_mouse_top}")
+            ((str=? y "L") "#{popup_last_y}")
+            ((str=? y "S") "#{popup_status_line_y}")
+            ((str=? y "W") "#{popup_window_status_line_y}")
+            (#t y))))))
+    (pair row col)))
+
+; TEXT as one word for /bin/sh: in single quotes, each ' as '\''.
+(def %sh-word (fn (_ text) (Str8 append "'" (Str8 join "'\\''" (Str8 split "'" text)) "'")))
+
+; display-popup, as tmux runs it, for pane ID of window WI in the session
+; entered, FLAGS and ARGS as given: -C closes the popup; one there
+; already is changed instead, its title, its styles, its lines and how
+; it closes; none opens while the panes' numbers show.  Answers nil,
+; tmux's message, or (job START) for the run to wait until it closes.
+(def %popup!
+  (fn (_ flags args wi id)
+    (def on? (fn (_ letter) (not (null? (command-flag flags letter)))))
+    (def given (fn (_ letter) ((fn (_ v) (if (eq? v #t) () v)) (command-flag flags letter))))
+    (def es (List length (List filter (fn (_ f) (str=? (first f) "E")) flags)))
+    (def closes
+      (List append (match ((< 1 es) (lit (exit-zero))) ((= es 1) (lit (exit))) (#t ())) (if (on? "k") (lit (any-key)) ())))
+    (def lines (match ((on? "B") "none") (#t (given "b"))))
+    (match
+      ((null? %client) "no current client")
+      ((on? "C") (do (%popup-close!) ()))
+      ((if (null? %popup) (< 0 %numbers) #f) ())
+      (#t
+        ((fn (_ size)
+           (def title (if (on? "T") (%expand (given "T") wi id #f) ""))
+           (match
+             ((str? size) size)
+             ((if (null? lines) #f (null? (List find (fn (_ n) (str=? n lines)) %popup-lines-names)))
+               (Str8 append "popup-border-lines unknown value: " lines))
+             ((not (null? %popup))
+               (do (%popup-change! title (given "s") (given "S") lines (if (if (on? "N") #t (not (null? closes))) closes #t)) ()))
+             (#t
+               (%popup-open! wi id (first size) (rest size) (if (null? lines) (%option "popup-border-lines") lines) title closes
+                 (given "x") (given "y") (given "d") (given "s") (given "S") (%flag-values flags "e")
+                 (match
+                   ((null? args) ())
+                   ((null? (rest args)) (if (= (str-byte-len (first args)) 0) () (first args)))
+                   (#t (Str8 join " " (List map %sh-word args))))))))
+         (if (null? %popup) (%popup-sizes (given "h") (given "w")) ()))))))
+
+; A popup of ROWS x COLS with LINES, TITLE and CLOSES opened over the
+; client, placed for X and Y, its program COMMAND, or the shell, in DIR,
+; a format, or the session's directory, EXTRA set over its environment,
+; its colours STYLE and BORDER over popup-style's and
+; popup-border-style's.  Nothing opens in a box too small to hold a cell.
+(def %popup-open!
+  (fn (_ wi id rows cols lines title closes x y dir style border extra command)
+    (def inner (%popup-inner lines rows cols))
+    (if (if (< (first inner) 1) #t (< (rest inner) 1)) ()
+      ((fn (_ at child)
+         (if (null? child) ()
+           (do (def pu (Vector make 12 ()))
+               (Vector set! 0 (first child) pu)
+               (Vector set! 1 (rest child) pu)
+               (Vector set! 2 (vt-make-history (first inner) (rest inner) 0) pu)
+               (Vector set! 3 (list (first at) (rest at) rows cols) pu)
+               (Vector set! 4 (list (first at) (rest at) rows cols) pu)
+               (Vector set! 5 title pu)
+               (Vector set! 6 closes pu)
+               (Vector set! 7 129 pu)
+               (Vector set! 8 style pu)
+               (Vector set! 9 border pu)
+               (Vector set! 10 lines pu)
+               (set! %popup pu)
+               (set! %touched #t)
+               (list (lit job) (fn (_ run) (Vector set! 11 run pu) ())))))
+       (%popup-place x y rows cols wi id)
+       (%shell (rest inner) (first inner) (if (null? dir) %cwd (%expand dir wi id #f)) () command extra)))))
+
+; The popup shown changed, as tmux's popup_modify changes it: TITLE, the
+; STYLE and BORDER given, its LINES when given, and how it CLOSES unless
+; that is #t; drawn again.
+(def %popup-change!
+  (fn (_ title style border lines closes)
+    (def pu %popup)
+    (Vector set! 5 title pu)
+    (unless (null? style) (Vector set! 8 style pu))
+    (unless (null? border) (Vector set! 9 border pu))
+    (unless (eq? closes #t) (Vector set! 6 closes pu))
+    (unless (null? lines) (do (Vector set! 10 lines pu) (%popup-fit! pu)))
+    (%popup-redraw!)))
+
+; Popup PU fitted to the client, tmux's popup_resize_cb: no bigger than
+; it, moved in to fit, its screen and its terminal the size inside.
+(def %popup-fit!
+  (fn (_ pu)
+    (def want (Vector ref 4 pu))
+    (def rows (%min (List ref 2 want) %rows))
+    (def cols (%min (List ref 3 want) %cols))
+    (Vector set! 3
+      (list (if (< %rows (+ (first want) rows)) (- %rows rows) (first want))
+        (if (< %cols (+ (List ref 1 want) cols)) (- %cols cols) (List ref 1 want)) rows cols)
+      pu)
+    (def inner (%popup-inner (Vector ref 10 pu) rows cols))
+    (def h (Vector ref 2 pu))
+    (unless (if (< (first inner) 1) #t (if (< (rest inner) 1) #t (if (= (first (vt-size h)) (first inner)) (= (rest (vt-size h)) (rest inner)) #f)))
+      (do (Vector set! 2 (vt-carry h (first inner) (rest inner)) pu)
+          (when (< -1 (Vector ref 1 pu)) (Pty window! (Vector ref 1 pu) (rest inner) (first inner)))))))
+
+; The client's screen drawn again whole.
+(def %popup-redraw! (fn (_) (List for-each %place! %windows) (%repaint!)))
+
+; The popup taken down, its program hung up if it still runs, and the
+; client's screen drawn again without it; the run waiting for it goes
+; on, the shell that asked to leave with its status.
+(def %popup-close!
+  (fn (_)
+    (unless (null? %popup)
+      (do (def pu %popup)
+          (set! %popup ())
+          (%popup-let-go! pu)
+          (unless (if %done #t (null? %client)) (%popup-redraw!))
+          (def run (Vector ref 11 pu))
+          (unless (null? run)
+            (do (unless (null? (first run))
+                  (set! %statuses (pair (pair (first run) (Vector ref 7 pu)) (%without (first run) %statuses))))
+                (set! %due (List append %due (list run)))
+                (set! %soon #t)))))))
+; Popup PU's program hung up, to be reaped as it ends, and its master
+; closed.
+(def %popup-let-go!
+  (fn (_ pu)
+    (def pid (Vector ref 0 pu))
+    (def fd (Vector ref 1 pu))
+    (when (< 0 pid)
+      (do (ptr-call %c-kill (- 0 pid) 1) (ptr-call %c-kill pid 1)
+          (set! %reaping (pair pid %reaping)) (Vector set! 0 -1 pu)))
+    (when (< -1 fd)
+      (do (File close fd) (Vector set! 1 -1 pu)
+          (set! %pending (List filter (fn (_ w) (not (= (first w) fd))) %pending))))))
+
+; What the popup's program wrote, READY says, fed to its screen; its
+; output's end closes its master, and its ending gives the popup its
+; status, closing it when it closes so.
+(def %popup-heard!
+  (fn (_ ready)
+    (def pu %popup)
+    (def fd (Vector ref 1 pu))
+    (when (if (< -1 fd) (%ready-for? ready fd (lit in)) #f)
+      ((fn (_ at got)
+         (if (< 0 got)
+           (do (ptr-set! at got 0 1) (vt-feed! (vt-now! (Vector ref 2 pu) (Sys now)) (ptr->int at) got) (%moved! got)
+               (set! %touched #t))
+           (unless (if (< got 0) (= (Err errno-of got) 35) #f)
+             (do (File close fd) (Vector set! 1 -1 pu)
+                 (set! %pending (List filter (fn (_ w) (not (= (first w) fd))) %pending))))))
+       (str->ptr %buf) (%int (ptr-call %c-read fd (str->ptr %buf) 4096))))
+    (when (%popup-ending? pu)
+      ((fn (_ ended)
+         (unless (null? ended)
+           (do (Vector set! 0 -1 pu)
+               (Vector set! 7 (rest ended) pu)
+               (when (List any? (fn (_ c) (if (eq? c (lit exit)) #t (if (eq? c (lit exit-zero)) (= (rest ended) 0) #f))) (Vector ref 6 pu))
+                 (%popup-close!)))))
+       (%ended (Vector ref 0 pu))))))
+
+; KEY, the bytes at P from I to NEXT, typed while the popup shows, as
+; tmux's popup_key_cb takes it: Escape or C-c closes it, unless it is to
+; close as its program ends and that still runs; with -k any key closes
+; it once its program has ended; else a key goes to its program while
+; that runs.
+(def %popup-key!
+  (fn (_ p i next key)
+    (def pu %popup)
+    (def runs (< 0 (Vector ref 0 pu)))
+    (def closes (Vector ref 6 pu))
+    (def on-end (List any? (fn (_ c) (if (eq? c (lit exit)) #t (eq? c (lit exit-zero)))) closes))
+    (match
+      ((if (if on-end runs #f) #f (if (str=? key "Escape") #t (str=? key "C-c"))) (%popup-close!))
+      ((if runs #f (List any? (fn (_ c) (eq? c (lit any-key))) closes)) (%popup-close!))
+      ((if runs (< -1 (Vector ref 1 pu)) #f) (%send! (Vector ref 1 pu) (int->ptr (+ (ptr->int p) i)) (- next i)))
+      (#t ()))))
+
+; Popup PU drawn over the panes, tmux's popup_draw_cb: its box in its
+; border style, its title from the third column of the top, and its
+; screen inside, each cell's default colours the popup style's.  A box
+; a client has cut too small to hold a cell is drawn blank.
+(def %draw-popup!
+  (fn (_ pu)
+    (def at (Vector ref 3 pu))
+    (def row (first at))
+    (def col (List ref 1 at))
+    (def rows (List ref 2 at))
+    (def cols (List ref 3 at))
+    (def lines (Vector ref 10 pu))
+    (def bare (str=? lines "none"))
+    (def inner (%popup-inner lines rows cols))
+    (def border (%popup-state "popup-border-style" (Vector ref 9 pu)))
+    (def own (%popup-state "popup-style" (Vector ref 8 pu)))
+    (def bsgr (%esc (Str8 append "[" (%sgr border) "m")))
+    (def g (%popup-glyphs lines))
+    (def across (fn (_ k) (Str8 join "" (List repeat (%max 0 k) (List ref 1 g)))))
+    (def h (Vector ref 2 pu))
+    (def base (vt-history h))
+    (def fg (Str8 append ";" (first own)))
+    (def bg (Str8 append ";" (List ref 1 own)))
+    (def coloured (fn (_ v) (< 0 (int/ v 16777216))))
+    (def cells
+      (fn (_ line)
+        ((fn (self c acc)
+           (if (<= (rest inner) c) (Str8 join "" (List reverse acc))
+             ((fn (_ a)
+                (def stop ((fn (more k) (if (if (< k (rest inner)) (= (vt-line-attr h line k) a) #f) (more (+ k 1)) k)) c))
+                (self stop
+                  (pair (Str8 append
+                          (%esc (Str8 append "[" (vt-style h a) (if (coloured (vt-style-fg h a)) "" fg) (if (coloured (vt-style-bg h a)) "" bg) "m"))
+                          (vt-line h line c stop))
+                    acc)))
+              (vt-line-attr h line c))))
+         0 ())))
+    (def side (if bare "" (Str8 append bsgr (List ref 3 g))))
+    (def title (%take (%cells (Vector ref 5 pu) border border) (- cols 4)))
+    (%out
+      (if (if (< (first inner) 1) #t (< (rest inner) 1))
+        (Str8 append
+          (Str8 join "" (List map (fn (_ r) (Str8 append (%goto (+ row r) col) (%esc (Str8 append "[" (%sgr own) "m")) (Str8 pad-right cols #\space ""))) (%upto rows)))
+          (%esc "[0m"))
+        (Str8 append
+          (if bare ""
+            (Str8 append (%goto row col) bsgr (first g) (List ref 1 g) (%emit title) bsgr (across (- (- cols 3) (List length title))) (List ref 2 g)))
+          (Str8 join ""
+            (List map (fn (_ r) (Str8 append (%goto (+ row (if bare r (+ r 1))) col) side (cells (+ base r)) side)) (%upto (first inner))))
+          (if bare "" (Str8 append (%goto (+ row (- rows 1)) col) bsgr (List ref 4 g) (across (- cols 2)) (List ref 5 g)))
+          (%esc "[0m"))))))
+
+; Where the terminal's cursor goes while the popup shows: at its screen's,
+; shown when its program shows it.
+(def %popup-cursor
+  (fn (_ pu)
+    (def at (Vector ref 3 pu))
+    (def h (Vector ref 2 pu))
+    (def edge (if (str=? (Vector ref 10 pu) "none") 0 1))
+    (def c (vt-cursor h))
+    (Str8 append (%esc "[0m")
+      (%goto (+ (first at) (+ edge (first c))) (+ (List ref 1 at) (+ edge (%min (rest c) (- (rest (vt-size h)) 1)))))
+      (if (vt-cursor-shown? h) (%esc "[?25h") ""))))
+
 ; TEMPLATE with NAME put for its %% or %1, tmux's cmd_template_replace: in
 ; quotes, a ' written '\'' for %%, a " \ $ ; ~ led by a backslash for %%%.
 (def %template
@@ -3465,7 +3844,8 @@
             (List append acc (list w))))
         () %pending))))
 
-; N typed bytes at P: runs of keys to the active pane, or each a command
+; N typed bytes at P: each key the popup's while one shows; else runs of
+; keys to the active pane, or each a command
 ; while it is in buffer mode or copy mode; the prefix and its command handled where they
 ; fall, a key while a question is asked its answer, a key while the
 ; panes' numbers show taken by them, and a key the root table binds run.
@@ -3489,6 +3869,7 @@
                        ((fn (_ x) (if (null? x) #f (List ref 1 x))) (%bound "prefix" key))))
                    (unless repeats (set! %repeat 0))
                    (match
+                     ((not (null? %popup)) (do (flush!) (%popup-key! p i (rest k) key) (on (rest k))))
                      ((if (null? %prompt) #f (List ref 4 %prompt)) (on (%edit! p i n)))
                      ((not (null? %prompt))
                        (do (def yes (List ref 3 %prompt))
@@ -3915,7 +4296,7 @@
     (def cols %cols)
     (def rows %rows)
     (unless (obj-same? from to)
-      (do (set! %client ()) (set! %prefix #f)
+      (do (set! %client ()) (set! %prefix #f) (%popup-close!)
           (%enter! to)
           (unless (null? %client) (%detach! (Str8 append "[detached (from session " %name ")]")))
           (set! %client c)
@@ -4737,6 +5118,7 @@
       (do (set! %ofill 0)
           (%leave! %client 0 line)
           (set! %client ())
+          (%popup-close!)
           (%hook! "client-detached" (%session-hook))))))
 
 ; A client sent away: told to print LINE and exit with STATUS, its
@@ -4807,7 +5189,7 @@
           (set! %prefix #f) (set! %client ()) (set! %done #f)
           (set! %windows ()) (set! %window 0) (set! %last ()) (set! %cwd (List ref 4 f))
           (set! %prompt ()) (set! %message ()) (set! %until 0) (set! %recent ()) (set! %repeat 0)
-          (set! %numbers 0) (set! %env (%env-update () (%given-env f 7)))
+          (set! %numbers 0) (set! %env (%env-update () (%given-env f 7))) (set! %popup ())
           (set! %sessions (List append %sessions (list s)))
           (set! %started #t)
           (%new-window! () #t)
@@ -4913,7 +5295,7 @@
           (guard (e (when (%live? c) (%leave! c 1 (Str8 append "x-tmux: " (Err text e)))))
             (%message! c type p n))))
       ((fn (_ s)
-         (unless (null? s) (do (%enter! s) (set! %client ())))
+         (unless (null? s) (do (%enter! s) (set! %client ()) (%popup-close!)))
          (%drop! c))
        (%session-of c)))))
 
@@ -4941,11 +5323,11 @@
             (List append (list (pair %listen (list (lit in))))
               (List map (fn (_ c) (pair (proto-fd c) (list (lit in)))) %conns)
               (List map %wants
-                (List map %pane-fd %store-panes))
+                (List append (List map %pane-fd %store-panes) (%popup-fds)))
               (%pipe-polls)
               (List map (fn (_ fd) (pair fd (list (lit in)))) (%job-fds))))
-          ; a message or the panes' numbers to take down or a name to look at
-          ; keeps the poll short
+          ; a message or the panes' numbers to take down, a name to look at
+          ; or a popup's program to see end keeps the poll short
           (def saying
             (List find
               (fn (_ s)
@@ -4953,6 +5335,7 @@
                 (match
                   ((not (null? (List ref 16 r))) #t)
                   ((< 0 (List ref 20 r)) #t)
+                  ((%popup-ending? (List ref 22 r)) #t)
                   (#t (List any? (fn (_ fields) (List ref 5 fields)) (List ref 2 r)))))
               %sessions))
           (def ready (Sys poll fds (match (%soon 0) ((if (null? saying) (not (%job-ending?)) #f) 1000) (#t 100))))
@@ -4982,6 +5365,7 @@
                               (when (%holds? %tree (%pane-id p)) (set! %touched #t))
                               (do (set! %read-ids (pair (%pane-id p) %read-ids)) (%output! p))))))
                       %panes)
+                    (unless (if %done #t (null? %popup)) (%popup-heard! ready))
                     (when (if (null? %message) #f (< %until (%micros)))
                       (do (set! %message ()) (%draw-status) (set! %touched #t)))
                     (when (if (< 0 %numbers) (< %numbers (%micros)) #f) (%hide-numbers!))
