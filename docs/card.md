@@ -216,6 +216,7 @@ list-commands -F '#{command_list_alias}' list-keys       # -> lsk
 | `list-sessions -F FORMAT` prints the usual line | the format                |
 | a command x-tmux lacks says `not in x-tmux` | runs                          |
 | lacks `find-window` `clock-mode`            | has them                      |
+| `popup` takes no `-c`, mouse or drag        | takes them                    |
 | `list-keys` lists no copy-mode table        | lists its keys too            |
 | the socket is `/tmp/x-tmux-UID/NAME`        | `/tmp/tmux-UID/NAME`          |
 

@@ -545,6 +545,28 @@ xb switchc -t 0
 xb kill-session -t oracle-tree
 wait_for "[0] 0:$W*"
 
+# popup: a 20 x 6 box over the middle of the 100 x 30 client, at column
+# 49 - 10 and from row 14 + 3 less its height, its title in the top
+# border; a key goes to its program, Escape closes it, and the shell
+# that asked leaves with SIGHUP's 129, or with the status of a program
+# that closes it as it ends (-E)
+tmux send-keys -t "$s" 'clear' Enter
+sleep 1
+xb popup -w 20 -h 6 -T pop 'echo in-popup; cat' & popped=$!
+wait_for 'in-popup'
+check "popup -- its box in the middle, titled" "$(row 12)" "$(printf '%39s' '')┌─pop──────────────┐"
+check "popup -- its program's output inside the box" "$(row 13)" "$(printf '%39s' '')│in-popup          │"
+tmux send-keys -t "$s" 'typed' Enter
+wait_for '│typed'
+check "popup -- a key goes to its program, the prefix too" "$(tmux send-keys -t "$s" C-b c; sleep 1; xb lsw | wc -l | tr -d ' ')" "1"
+tmux send-keys -t "$s" Escape
+wait $popped
+check "popup -- Escape closes it, the shell that asked leaving with 129" "$?" "129"
+sleep 1
+check "popup -- the panes drawn again where it was" "$(screen | grep -c '│')" "0"
+xb popup -E 'exit 3'
+check "popup -- -E closes it as its program ends, with its status" "$?" "3"
+
 # the screen as the copy checks left it, for attach's
 tmux send-keys -t "$s" 'clear; echo still-here' Enter
 wait_for 'still-here'
