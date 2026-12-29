@@ -448,7 +448,8 @@ window_active, window_last_flag, window_zoomed_flag, window_panes,
 window_width, window_height, window_linked, window_linked_sessions,
 window_linked_sessions_list; pane_id, pane_index, pane_title (the host,
 as tmux gives it), pane_current_command, pane_pid, pane_width,
-pane_height, pane_active, pane_in_mode; client_width, client_height,
+pane_height, pane_active, pane_in_mode, cursor_x and cursor_y (the
+pane's cursor, each from 0); client_width, client_height,
 client_prefix; host, host_short, pid; in a hook's commands, hook and
 hook_session, hook_session_name, hook_window, hook_window_name and
 hook_pane as tmux gives them; and an option by its name.
