@@ -2698,6 +2698,10 @@
         ((str=? name "pane_pid") (%num (%pane-pid p)))
         ((str=? name "pane_width") (%num (List ref 3 rect)))
         ((str=? name "pane_height") (%num (List ref 2 rect)))
+        ; the pane's own cursor, whatever mode is over it: at the right
+        ; margin with a wrap due, the pane's width
+        ((str=? name "cursor_x") (%num (rest (vt-cursor (%pane-screen p)))))
+        ((str=? name "cursor_y") (%num (first (vt-cursor (%pane-screen p)))))
         ((str=? name "pane_active") (yes (= id (List ref 2 w))))
         ; tmux's window_pane_printable_flags: * the active pane, - the one
         ; before it, Z a zoomed one

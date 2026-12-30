@@ -88,8 +88,8 @@
 #             has-session, display -p, targets, split-window, new-window
 #             and select-layout -t, list-windows and list-panes in their
 #             forms, show-options, rename-session, send-keys' bytes,
-#             kill-session, capture-pane, wait-for, pipe-pane,
-#             run-shell, if-shell, #() and setw, set-environment and
+#             kill-session, capture-pane, wait-for, pipe-pane, a pane's
+#             cursor_x and cursor_y, run-shell, if-shell, #() and setw, set-environment and
 #             show-environment, set-hook, show-hooks and the hooks going
 #             off, swap-window, move-window, break-pane and join-pane
 #             within and across sessions, the buffers' set-buffer,
@@ -961,6 +961,23 @@ piped() {
 	said $1 pipe-pane -t cap:7 true
 }
 both "pipe-pane's output to a command, -o, closing, -I and a window not there" piped
+placed() {
+	f=$fx/cursor.$1
+	# the cursor where the printf leaves it, the sleep keeping the prompt
+	# away: after three rows' text, and at the right margin with a wrap due
+	$1 send -t cap "printf '\\033[H\\033[2Jone\\ntwo\\nabc'; sleep 5" Enter
+	sleep 2
+	said $1 display -p -t cap '#{cursor_x},#{cursor_y}'
+	said $1 pipe-pane -t cap "echo #{cursor_x},#{cursor_y} >$f"
+	sleep 1
+	cat "$f"; $1 pipe-pane -t cap
+	sleep 3
+	$1 send -t cap "printf '\\033[H\\033[2J%080d' 0; sleep 3" Enter
+	sleep 2
+	said $1 display -p -t cap '#{cursor_x},#{cursor_y}'
+	sleep 2
+}
+both "cursor_x and cursor_y, from display -p and in pipe-pane's command" placed
 shelled() {
 	said $1 run-shell 'echo hi; echo two; exit 3'; said $1 run-shell 'echo s; kill -9 $$'
 	said $1 run-shell 'printf abc'; said $1 run-shell -E 'echo e >&2'; said $1 run-shell 'echo e >&2'
