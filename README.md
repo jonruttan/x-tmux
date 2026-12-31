@@ -78,6 +78,7 @@ The prefix is C-b, and after it, as tmux binds its keys:
     -     delete the newest buffer
     ?     list the keys bound, with their notes
     ~     show the server's messages
+    < >   a menu for the window; one for the pane
     C-b   a C-b to the pane
 
 A new window takes the lowest free number and starts its shell where the
@@ -103,7 +104,8 @@ select-pane, last-pane, select-window, next-window, previous-window,
 last-window, rename-window, resize-pane, swap-pane, rotate-window,
 select-layout, next-layout, previous-layout, display-panes, copy-mode,
 paste-buffer, list-buffers, choose-buffer, delete-buffer, set-buffer,
-choose-tree, display-popup, send-prefix, switch-client and detach-client, those of the
+choose-tree, display-menu, display-popup, send-prefix, switch-client and
+detach-client, those of the
 shell below,
 with command-prompt,
 confirm-before, display-message and those of the configuration below.
@@ -162,6 +164,24 @@ name, and the formats have `session_format`, `window_format`,
 `-h` `-i` `-k` `-K` `-y`, killing with `x` `X`, marking, the `:`
 prompt, `<` `>` scrolling the preview, the `H` and `i` keys, and the
 preview following a pane's changes until a key are not here.
+
+    display-menu, menu [-MO] [-b LINES] [-C ITEM] [-H STYLE] [-s STYLE] [-S STYLE] [-t PANE]
+        [-T TITLE] [-x X] [-y Y] NAME KEY COMMAND ...
+
+`display-menu` shows a menu over the pane's window: an item for each
+NAME, a format, its KEY beside it, and an empty NAME alone a line
+across.  An item whose name comes to nothing is left out, and one led by
+`-` is dim and cannot be chosen.  An item's key runs its COMMAND on the
+pane; Up, Down, `k`, `j`, PPage, NPage, Home, End, `g` and `G` move and
+Enter runs the one chosen; Escape, C-c, C-g and `q` close it.  `-C` is
+the item chosen first, from 0, `-` for none; `-x` and `-y` place it as
+display-popup's do, with `W` at the window's name on the status line and
+`L` where the last menu was; `-H` colours the chosen item, and `-T`,
+`-b`, `-s` and `-S` are display-popup's.  C-b `<` is a menu for the
+window and C-b `>` one for the pane, with those of tmux's items whose
+commands are here: not marking, floating a pane, `New After`, pasting or
+copy mode's.  `-c` and the mouse are not here: `-M` starts with no item
+chosen.
 
     display-popup, popup [-BCEkN] [-b LINES] [-d DIR] [-e NAME=VALUE] [-h ROWS] [-s STYLE]
         [-S STYLE] [-t PANE] [-T TITLE] [-w COLS] [-x X] [-y Y] [COMMAND [ARGUMENT...]]
@@ -401,6 +421,10 @@ options, with tmux's defaults:
     repeat-time         500, milliseconds a -r key repeats
     history-limit       2000, rows a new pane keeps
     mode-keys           emacs, or vi when VISUAL or EDITOR is vi's
+    menu-border-lines   single
+    menu-border-style   bg=black,fg=white, for tmux's dark grey and light grey
+    menu-selected-style bg=yellow,fg=black, for tmux's yellow and black
+    menu-style          bg=black,fg=white, for tmux's dark grey and white
     message-limit       1000, the server's messages show-messages keeps
     message-style       bg=yellow,fg=black
     popup-border-lines  single
@@ -515,7 +539,8 @@ PATH`.  Those that serve scripts:
 A target is tmux's: `SESSION:WINDOW.PANE`, each part left out for the
 current one; `%N` a pane by its id; a session or a window by its name
 or the start of only one, `=` asking for the whole name, a window also
-by its number; a pane by its number, `+` or `-`; a bare word a pane,
+by its number, or `+` or `-` and how many after or before the shown one;
+a pane by its number, `+` or `-`; a bare word a pane,
 else a window, else a session.  list-windows and list-panes print
 tmux's lines, the layout as tmux 3.8's JSON; send-keys sends a key's
 bytes as tmux does, xterm's modifiers on the cursor and function keys;

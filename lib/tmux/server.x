@@ -90,7 +90,7 @@
 (import tmux/tree tree-enter tree-start tree-build tree-key tree-up tree-down tree-resize tree-current tree-tagged tree-screen)
 
 (import x/core/doors str-make str->ptr ptr->str ptr->int int->ptr ptr-ref ptr-set! ptr-ref-word ptr-set-word! ptr-call str-byte-len
-  str-byte-sub str-byte-ref int= int/ ffi-dlopen ffi-dlsym obj-same?)
+  str-byte-sub str-byte-ref int= int/ int% ffi-dlopen ffi-dlsym obj-same?)
 (import tmux/num tmux-num tmux-int)
 (def %num tmux-num)
 (def %to-int (fn (_ s) (tmux-int s 10)))
@@ -298,6 +298,8 @@
     (set! %sweep-due #f)
     (def links (List fold (fn (_ acc s) (List append acc (List map rest (List ref 11 (first s))))) () %sessions))
     (set! %store-windows (List filter (fn (_ e) (%has-id? links (first e))) %store-windows))
+    (set! %menus (List filter (fn (_ e) (%has-id? links (first e))) %menus))
+    (set! %menu-spots (List filter (fn (_ e) (%has-id? links (first e))) %menu-spots))
     (def held (List fold (fn (_ acc e) (List append acc (layout-panes (first (rest e))))) () %store-windows))
     (set! %store-panes (List filter (fn (_ p) (%has-id? held (%pane-id p))) %store-panes))))
 
@@ -1059,10 +1061,10 @@
             ())))))
 
 ; swap-window, as tmux runs it: windows SRC and DST, the current one when
-; nil, each put at the other's number; the session's current number kept,
-; or with KEEP, the current window followed to its new one.
+; nil, each put at the other's number; a session's current and last numbers
+; are kept, then with SELECT, -d, each window's new one is made current.
 (def %swap-window!
-  (fn (_ src dst keep)
+  (fn (_ src dst select)
     (def a (%find (lit window) src %current))
     (def b (if (str? a) () (%find (lit window) dst %current)))
     (match
@@ -1073,15 +1075,21 @@
         (do (def ia (List ref 1 a))
             (def ib (List ref 1 b))
             (def same (obj-same? (first a) (first b)))
-            (%enter! (first a)) (def ca %window)
-            (%enter! (first b)) (def cb %window)
+            (%enter! (first a)) (def ca %window) (def la %last)
+            (%enter! (first b)) (def cb %window) (def lb %last)
             (%enter! (first a)) (def wa (%take-window! ia))
             (%enter! (first b)) (def wb (%take-window! ib))
             (%put-window! wa ib #f)
             (%enter! (first a))
             (%put-window! wb ia #f)
-            (%show-window! (%window-at (if (if keep same #f) (match ((= ca ia) ib) ((= ca ib) ia) (#t ca)) ca)))
-            (unless same (do (%enter! (first b)) (%show-window! (%window-at cb))))
+            (def back!
+              (fn (_ s current last i)
+                (%enter! s)
+                (set! %last last)
+                (%show-window! (%window-at current))
+                (when select (%select! i))))
+            (unless same (back! (first a) ca la ia))
+            (back! (first b) cb lb ib)
             ())))))
 
 ; move-window, as tmux runs it: window SRC, the current one when nil, put
@@ -1439,6 +1447,10 @@
               (match
                 ((= (Str8 length text) 0) (pair s ()))
                 ((not (null? (%count text))) (pair s (%count text)))
+                ; an offset here is of the number, whatever is there
+                ((%offset? text)
+                  ((fn (_ i) (if (if (null? i) #t (< i 0)) (Str8 append "can't find window: " text) (pair s i)))
+                   ((fn (_ by) (if (null? by) () (+ %window by))) (%offset text))))
                 (#t ((fn (_ wi) (if (null? wi) (Str8 append "can't find window: " text) (pair s wi)))
                      (%window-named text))))))))
     (def colon (if (null? target) () (Str8 index-of ":" target)))
@@ -1464,21 +1476,43 @@
             (List filter (fn (_ s) (%prefix? text (%record-name s))) %sessions))))
        (%named text)))))
 
-; The window TEXT names in the session entered, its index: its number, or
-; its whole name, else the one whose name it starts, when only one does;
-; with a leading =, its whole name only.  Nil for none.
+; The window TEXT names in the session entered, its index: + or - and a
+; number, 1 when left out, that many windows after or before the shown
+; one, around the ends; its number, or its whole name, else the one whose
+; name it starts, when only one does; with a leading =, its whole name
+; only.  Nil for none.
 (def %window-named
   (fn (_ text)
     (def t (%less "=" text))
     (def whole (%prefix? "=" text))
     (def starts (if (if whole #t (= (Str8 length t) 0)) () (List filter (fn (_ w) (%prefix? t (List ref 3 w))) %windows)))
-    ((fn (_ k)
-       (if (if (null? k) #f (not (null? (%window-at k)))) k
-         ((fn (_ w) (match ((not (null? w)) (first w))
-                           ((if (null? starts) #f (null? (rest starts))) (first (first starts)))
-                           (#t ())))
-          (List find (fn (_ w) (str=? (List ref 3 w) t)) %windows))))
-     (%count t))))
+    (def by-name
+      (fn (_)
+        (def named (List find (fn (_ w) (str=? (List ref 3 w) t)) %windows))
+        (match
+          ((not (null? named)) (first named))
+          ((if (null? starts) #f (null? (rest starts))) (first (first starts)))
+          (#t ()))))
+    (def k (%count t))
+    (match
+      ((if whole #f (%offset? t))
+        ((fn (_ by) (if (null? by) () (%nth-window by))) (%offset t)))
+      ((if (null? k) #f (not (null? (%window-at k)))) k)
+      (#t (by-name)))))
+; Whether TEXT is an offset, + or - first, and its number: 1 for the sign
+; alone, nil when what follows is not a number from 1.
+(def %offset? (fn (_ text) (if (%prefix? "+" text) #t (%prefix? "-" text))))
+(def %offset
+  (fn (_ text)
+    (def k (if (= (Str8 length text) 1) 1 (%count (Str8 sub 1 (- (Str8 length text) 1) text))))
+    (match ((null? k) ()) ((< k 1) ()) ((%prefix? "-" text) (- 0 k)) (#t k))))
+; The index of the window BY after the shown one, before it when BY is
+; less than 0, around the ends.
+(def %nth-window
+  (fn (_ by)
+    (def n (List length %windows))
+    (def at ((fn (self ws i) (if (= (first (first ws)) %window) i (self (rest ws) (+ i 1)))) %windows 0))
+    (first (List ref (int% (+ (int% (+ at by) n) n) n) %windows))))
 
 ; The pane TEXT names in window WI of the session entered, its id: its
 ; number, + or - the one after or before the active one; nil for none.
@@ -1645,7 +1679,8 @@
          (widest first)
          (widest (fn (_ r) (first (rest r)))))))))
 
-; tmux's bindings of the keys x-tmux has, with tmux's notes.
+; tmux's bindings of the keys x-tmux has, with tmux's notes; the menus'
+; items those whose commands it has.
 (def %defaults
   (Str8 join "\n"
     (list "bind -N \"Send the prefix key\" C-b send-prefix" "bind -N \"Rotate through the panes\" C-o rotate-window"
@@ -1674,6 +1709,17 @@
       "bind -N \"Choose a session from a list\" s choose-tree -Zs" "bind -N \"Choose a window from a list\" w choose-tree -Zw"
       "bind -N \"Kill the active pane\" x confirm-before -p \"kill-pane #P? (y/n)\" kill-pane"
       "bind -N \"Zoom the active pane\" z resize-pane -Z"
+      (Str8 append "bind -N \"Display window menu\" < { display-menu -x W -y W -T '#[align=centre]#{window_index}:#{window_name}'"
+        " '#{?#{>:#{session_windows},1},,-}Swap Left' l { swap-window -t :-1 }"
+        " '#{?#{>:#{session_windows},1},,-}Swap Right' r { swap-window -t :+1 } ''"
+        " Kill X { kill-window } Respawn R { respawn-window -k }"
+        " Rename n { command-prompt -I '##W' { rename-window -- '%%' } } '' 'New At End' W { new-window } }")
+      (Str8 append "bind -N \"Display pane menu\" > { display-menu -x P -y P -T '#[align=centre]#{pane_index} (#{pane_id})'"
+        " 'Horizontal Split' h { split-window -h } 'Vertical Split' v { split-window -v } ''"
+        " '#{?#{>:#{window_panes},1},Swap Up,}' u { swap-pane -U }"
+        " '#{?#{>:#{window_panes},1},Swap Down,}' d { swap-pane -D } ''"
+        " Kill X { kill-pane } Respawn R { respawn-pane -k }"
+        " '#{?#{>:#{window_panes},1},,-}#{?window_zoomed_flag,Unzoom,Zoom}' z { resize-pane -Z } }")
       "bind -N \"Swap the active pane with the pane above\" \\{ swap-pane -U"
       "bind -N \"Swap the active pane with the pane below\" \\} swap-pane -D"
       "bind -N \"Show messages\" \\~ show-messages"
@@ -1704,16 +1750,20 @@
 ; (DEFAULT LOW and HIGH numbers), choice (LOW the choices), string or
 ; style.  A choice of off and on without a value is turned over.
 (def %window-format "#I:#W#{?window_flags,#{window_flags}, }")
-; popup-border-lines' choices, in tmux's order.
-(def %popup-lines-names (lit ("single" "double" "heavy" "simple" "rounded" "padded" "none")))
+; The border-lines options' choices, in tmux's order.
+(def %box-lines-names (lit ("single" "double" "heavy" "simple" "rounded" "padded" "none")))
 (def %option-specs
   (list (list "display-panes-time" (lit number) 1000 1 2147483647)
     (list "display-time" (lit number) 750 0 2147483647)
     (list "history-limit" (lit number) 2000 0 2147483647)
+    (list "menu-border-lines" (lit choice) "single" %box-lines-names ())
+    (list "menu-border-style" (lit style) "bg=black,fg=white" () ())
+    (list "menu-selected-style" (lit style) "bg=yellow,fg=black" () ())
+    (list "menu-style" (lit style) "bg=black,fg=white" () ())
     (list "message-limit" (lit number) 1000 0 2147483647)
     (list "message-style" (lit style) "bg=yellow,fg=black" () ())
     (list "mode-keys" (lit choice) "emacs" (lit ("emacs" "vi")) ())
-    (list "popup-border-lines" (lit choice) "single" %popup-lines-names ())
+    (list "popup-border-lines" (lit choice) "single" %box-lines-names ())
     (list "popup-border-style" (lit style) "bg=black,fg=white" () ())
     (list "popup-style" (lit style) "bg=black,fg=white" () ())
     (list "prefix" (lit key) "C-b" () ())
@@ -2336,6 +2386,8 @@
       ((is? "next-layout") (done (%next-layout!)))
       ((is? "previous-layout") (done (%previous-layout!)))
       ((is? "display-panes") (done (when (null? %popup) (%show-numbers!))))
+      ((is? "display-menu")
+        ((fn (_ r) (if (str? r) r (%menu! flags args (List ref 1 r) (List ref 2 r)))) (%find (lit pane) (target) %current)))
       ((is? "display-popup")
         ((fn (_ r) (if (str? r) r (%popup! flags args (List ref 1 r) (List ref 2 r))))
          (%find (lit pane) (target) %current)))
@@ -2508,6 +2560,7 @@
       (List map (fn (_ w) (%laid w (layout-fit (List ref 1 w) %cols (%pane-rows)) (List ref 2 w))) %windows))
     (set! %tree (List ref 1 (%window-at %window)))
     (List for-each %place! %windows)
+    (%menus-fit!)
     (unless (null? %popup) (%popup-fit! %popup))
     (%repaint!)))
 
@@ -2621,6 +2674,73 @@
            (pair (rest (first cs))
              (if (str=? (first (first cs)) sgr) acc (pair (%esc (Str8 append "[" (first (first cs)) "m")) acc))))))
      cells "" ())))
+; TEXT's cells as %cells reads them, in three parts by the #[align=] each
+; follows, left until one says: (LEFT CENTRE RIGHT).
+(def %spread
+  (fn (_ text state base)
+    (def n (str-byte-len text))
+    (def at (fn (_ i) (if (< i n) (ptr-ref (str->ptr text) i 1) 0)))
+    (def close (fn (self i) (match ((<= n i) -1) ((= (at i) 93) i) (#t (self (+ i 1))))))
+    (def side
+      (fn (_ style)
+        ((fn (_ p)
+           (match
+             ((null? p) ())
+             ((if (str=? p "align=centre") #t (str=? p "align=absolute-centre")) "centre")
+             ((str=? p "align=right") "right")
+             (#t "left")))
+         (List find (fn (_ p) (%prefix? "align=" p)) (List flat-map (fn (_ w) (Str8 split " " w)) (Str8 split "," style))))))
+    ; each align's side and the cells before it, (CELLS . SIDE)
+    (def marks
+      ((fn (self i)
+         (match
+           ((<= n i) ())
+           ((if (= (at i) 35) (= (at (+ i 1)) 91) #f)
+             ((fn (_ j)
+                (if (< j 0) ()
+                  ((fn (_ s)
+                     (if (null? s) (self (+ j 1))
+                       (pair (pair (List length (%cells (Str8 sub 0 i text) state base)) s) (self (+ j 1)))))
+                   (side (Str8 sub (+ i 2) (- j (+ i 2)) text)))))
+              (close (+ i 2))))
+           (#t (self (+ i 1)))))
+       0))
+    (def cells (%cells text state base))
+    (def part
+      (fn (_ want)
+        ((fn (self cs k s ms)
+           (def many (if (null? ms) (List length cs) (- (first (first ms)) k)))
+           (List append (if (str=? s want) (%take cs many) ())
+             (if (null? ms) () (self (%drop cs many) (first (first ms)) (rest (first ms)) (rest ms)))))
+         cells 0 "left" marks)))
+    (list (part "left") (part "centre") (part "right"))))
+; %spread's PARTS laid on WIDTH columns of the cell FILL as tmux's
+; format_draw lays them, the centre halfway between the others; without
+; room for all, the centre is cut first, then the right, then the left.
+(def %lay
+  (fn (_ parts width fill)
+    (def l (List length (first parts)))
+    (def c (List length (List ref 1 parts)))
+    (def r (List length (List ref 2 parts)))
+    (def over (%max 0 (- (+ l c r) width)))
+    (def c-shown (%max 0 (- c over)))
+    (def over-r (- over (- c c-shown)))
+    (def r-shown (%max 0 (- r over-r)))
+    (def l-shown (- l (- over-r (- r r-shown))))
+    (def r-at (- width r-shown))
+    (def c-at (- (+ l-shown (int/ (- r-at l-shown) 2)) (int/ c-shown 2)))
+    (List append (%take (first parts) l-shown) (List repeat (- c-at l-shown) fill)
+      (%take (%drop (List ref 1 parts) (int/ (- c c-shown) 2)) c-shown)
+      (List repeat (- r-at (+ c-at c-shown)) fill)
+      (%drop (List ref 2 parts) (- r r-shown)))))
+; A box's top row on COLS columns, its glyphs G as %popup-glyphs gives
+; them, TITLE from its third column, in style STATE.
+(def %box-top
+  (fn (_ g title state cols)
+    (def bar (pair (%sgr state) (List ref 1 g)))
+    (List append (list (pair (%sgr state) (first g)))
+      (%take (pair bar (List append (%lay (%spread title state state) (%max 0 (- cols 4)) bar) (list bar))) (- cols 2))
+      (list (pair (%sgr state) (List ref 2 g))))))
 
 ; What a format's names are for window W and pane ID: the session's, the
 ; window's, the pane's, the client's and the machine's, and an option's
@@ -2739,8 +2859,9 @@
 
 ; The status line's cells: status-left, the windows, status-right, laid
 ; out as tmux lays them for status-justify, the windows cut about the
-; shown one, < and > where they are cut, when there is no room for all.
-(def %status-cells
+; shown one, < and > where they are cut, when there is no room for all;
+; and with them %status-places' columns, (CELLS . PLACES).
+(def %status-laid
   (fn (_)
     (%save-window!)
     (def base (%option-style "status-style" %plain))
@@ -2767,17 +2888,18 @@
            (%cells (expand (if (= (first w) %window) "window-status-current-format" "window-status-format") w) st st))
          (style-of w))))
     (def separator (%cells (%option "window-status-separator") base base))
-    ; the windows' cells, and where the shown one's start and end
+    ; the windows' cells, and where each one's start and end, (INDEX
+    ; START . END)
     (def laid
-      ((fn (self ws acc focus)
-         (if (null? ws) (pair acc focus)
+      ((fn (self ws acc places)
+         (if (null? ws) (pair acc places)
            ((fn (_ cells)
               (def start (List length acc))
               (def with (List append acc cells (if (null? (rest ws)) () separator)))
               (self (rest ws) with
-                (if (= (first (first ws)) %window) (pair start (+ start (List length cells))) focus)))
+                (pair (pair (first (first ws)) (pair start (+ start (List length cells)))) places)))
             (entry (first ws)))))
-       %windows () (pair 0 0)))
+       %windows () ()))
     (def left (side "status-left"))
     (def right (side "status-right"))
     (def cells (first laid))
@@ -2788,8 +2910,10 @@
     (def left-cut (%take left %cols))
     (def lw (List length left-cut))
     (def rw (List length right-cut))
+    ; those shown, and the columns of the list they are: (CELLS SHIFT FROM
+    ; TO), SHIFT 1 after a <
     (def shown
-      (if (<= total wl) cells
+      (if (<= total wl) (list cells 0 0 total)
         ((fn (_ centre)
            (def from (%max 0 (%min (- centre (/ wl 2)) (- total wl))))
            (def l? (if (< 0 from) (< 1 wl) #f))
@@ -2797,8 +2921,9 @@
            (def w2 (if l? (- wl 1) wl))
            (def r? (if (< (+ from2 w2) total) (< 1 w2) #f))
            (def w3 (if r? (- w2 1) w2))
-           (List append (if l? (list (pair sgr "<")) ()) (%take (%drop cells from2) w3) (if r? (list (pair sgr ">")) ())))
-         ((fn (_ f) (+ (first f) (/ (- (rest f) (first f)) 2))) (rest laid)))))
+           (list (List append (if l? (list (pair sgr "<")) ()) (%take (%drop cells from2) w3) (if r? (list (pair sgr ">")) ()))
+             (if l? 1 0) from2 (+ from2 w3)))
+         ((fn (_ f) (if (null? f) 0 (+ (first (rest f)) (/ (- (rest (rest f)) (first (rest f))) 2)))) (%by-id %window (rest laid))))))
     (def justify (%option "status-justify"))
     (def space (- %cols (+ lw rw wl)))
     (def at
@@ -2807,7 +2932,23 @@
         ((str=? justify "centre") (+ lw (/ space 2)))
         ((str=? justify "absolute-centre") (%max lw (%min (+ lw space) (/ (- %cols wl) 2))))
         (#t lw)))
-    (List append left-cut (%blank (- at lw) sgr) shown (%blank (- (+ lw space) at) sgr) right-cut)))
+    (pair
+      (List append left-cut (%blank (- at lw) sgr) (first shown) (%blank (- (+ lw space) at) sgr) right-cut)
+      ((fn (_ shift from to)
+         (List fold
+           (fn (_ acc p)
+             (if (if (< from (rest (rest p))) (< (first (rest p)) to) #f)
+               (pair (pair (first p) (+ at (+ shift (- (%max from (first (rest p))) from)))) acc)
+               acc))
+           () (rest laid)))
+       (List ref 1 shown) (List ref 2 shown) (List ref 3 shown)))))
+(def %status-cells (fn (_) (first (%status-laid))))
+; The windows the status line shows, (INDEX . COLUMN) where each starts.
+(def %status-places
+  (fn (_)
+    (if (not (%status?)) ()
+      (do (set! %drawing #t)
+          ((fn (_ laid) (set! %drawing #f) (rest laid)) (%status-laid))))))
 
 ; Each changed row of the shown window's panes, a pane in copy mode its
 ; copy's with the position over its top right, the panes' numbers over
@@ -2830,7 +2971,12 @@
         (when (if (null? c) #f (< 0 n)) (do (%draw-matches p c) (%draw-selection p c) (%draw-position p c))))
       (%shown))
     (when (< 0 %numbers) (%draw-numbers))
-    (if (null? %popup) (%render-cursor!) (do (%draw-popup! %popup) (%out (%popup-cursor %popup))))))
+    (def menu (%menu-shown))
+    (unless (null? menu) (%draw-menu! menu))
+    (match
+      ((not (null? %popup)) (do (%draw-popup! %popup) (%out (%popup-cursor %popup))))
+      ((null? menu) (%render-cursor!))
+      (#t ()))))
 
 ; The terminal's cursor where the active pane's, its mode's or the
 ; question's is, shown unless that is hidden.
@@ -3478,21 +3624,24 @@
           (if (null? w) (int/ %cols 2) (%popup-size w %cols)))))
      (if (null? h) (int/ %rows 2) (%popup-size h %rows)))))
 
-; Where a popup of ROWS x COLS goes for -x X and -y Y, tmux's
-; cmd_display_menu_get_popup_pos, Y its bottom row: C, the default, the
+; Where a box of ROWS x COLS goes for -x X and -y Y, tmux's
+; cmd_display_menu_get_popup_pos and get_menu_pos, on the client's columns
+; and HIGH rows, Y the box's bottom row: C, the default, the
 ; middle; R and P the right and the left of pane ID of window WI, and P
-; its bottom; S the status line; L where the last menu was, as none has
-; been; else a format, popup_centre_x and the others in it.  On the
-; client, (ROW . COL).
+; its bottom; S the status line; W the window's name on it, and L where the
+; last menu was, both when MORE has them,
+; the formats' values it adds; else a format, popup_centre_x and the
+; others in it.  Answers (ROW . COL).
 (def %popup-place
-  (fn (_ x y rows cols wi id)
+  (fn (_ x y rows cols wi id high more)
     (def rect (%pane-rect (%pane id)))
-    (def below (fn (_ n) (%num (if (<= %rows n) (- %rows rows) n))))
+    (def below (fn (_ n) (%num (if (<= high n) (%max 0 (- high rows)) n))))
     (def names
       (List append
+        more
         (list (pair "popup_width" (%num cols)) (pair "popup_height" (%num rows))
           (pair "popup_centre_x" (%num (%max 0 (- (int/ (- %cols 1) 2) (int/ cols 2)))))
-          (pair "popup_centre_y" (below (+ (int/ (- %rows 1) 2) (int/ rows 2))))
+          (pair "popup_centre_y" (below (+ (int/ (- high 1) 2) (int/ rows 2))))
           (pair "popup_last_x" "0") (pair "popup_last_y" (%num rows))
           (pair "popup_pane_top" (below (+ (first rect) rows)))
           (pair "popup_pane_bottom" (%num (+ (first rect) (List ref 2 rect))))
@@ -3507,7 +3656,7 @@
            (format-expand text
              (fn (_ name) ((fn (_ hit) (if (null? hit) (look name) (rest hit))) (List find (fn (_ n) (str=? (first n) name)) names))))))))
     (def col
-      ((fn (_ n) (match ((<= %cols (+ n cols)) (- %cols cols)) ((< n 0) 0) (#t n)))
+      ((fn (_ n) (match ((<= %cols (+ n cols)) (%max 0 (- %cols cols))) ((< n 0) 0) (#t n)))
        (number
          (match
            ((if (null? x) #t (str=? x "C")) "#{popup_centre_x}")
@@ -3518,7 +3667,7 @@
            ((str=? x "W") "#{popup_window_status_line_x}")
            (#t x)))))
     (def row
-      ((fn (_ n) (match ((<= %rows (+ n rows)) (- %rows rows)) ((< n 0) 0) (#t n)))
+      ((fn (_ n) (match ((<= high (+ n rows)) (%max 0 (- high rows))) ((< n 0) 0) (#t n)))
        ((fn (_ n) (if (< n rows) 0 (- n rows)))
         (number
           (match
@@ -3556,7 +3705,7 @@
            (def title (if (on? "T") (%expand (given "T") wi id #f) ""))
            (match
              ((str? size) size)
-             ((if (null? lines) #f (null? (List find (fn (_ n) (str=? n lines)) %popup-lines-names)))
+             ((if (null? lines) #f (null? (List find (fn (_ n) (str=? n lines)) %box-lines-names)))
                (Str8 append "popup-border-lines unknown value: " lines))
              ((not (null? %popup))
                (do (%popup-change! title (given "s") (given "S") lines (if (if (on? "N") #t (not (null? closes))) closes #t)) ()))
@@ -3595,7 +3744,7 @@
                (set! %popup pu)
                (set! %touched #t)
                (list (lit job) (fn (_ run) (Vector set! 11 run pu) ())))))
-       (%popup-place x y rows cols wi id)
+       (%popup-place x y rows cols wi id %rows ())
        (%shell (rest inner) (first inner) (if (null? dir) %cwd (%expand dir wi id #f)) () command extra)))))
 
 ; The popup shown changed, as tmux's popup_modify changes it: TITLE, the
@@ -3609,7 +3758,7 @@
     (unless (null? border) (Vector set! 9 border pu))
     (unless (eq? closes #t) (Vector set! 6 closes pu))
     (unless (null? lines) (do (Vector set! 10 lines pu) (%popup-fit! pu)))
-    (%popup-redraw!)))
+    (%refresh!)))
 
 ; Popup PU fitted to the client, tmux's popup_resize_cb: no bigger than
 ; it, moved in to fit, its screen and its terminal the size inside.
@@ -3629,7 +3778,7 @@
           (when (< -1 (Vector ref 1 pu)) (Pty window! (Vector ref 1 pu) (rest inner) (first inner)))))))
 
 ; The client's screen drawn again whole.
-(def %popup-redraw! (fn (_) (List for-each %place! %windows) (%repaint!)))
+(def %refresh! (fn (_) (List for-each %place! %windows) (%repaint!)))
 
 ; The popup taken down, its program hung up if it still runs, and the
 ; client's screen drawn again without it; the run waiting for it goes
@@ -3640,7 +3789,7 @@
       (do (def pu %popup)
           (set! %popup ())
           (%popup-let-go! pu)
-          (unless (if %done #t (null? %client)) (%popup-redraw!))
+          (unless (if %done #t (null? %client)) (%refresh!))
           (def run (Vector ref 11 pu))
           (unless (null? run)
             (do (unless (null? (first run))
@@ -3740,7 +3889,6 @@
               (vt-line-attr h line c))))
          0 ())))
     (def side (if bare "" (Str8 append bsgr (List ref 3 g))))
-    (def title (%take (%cells (Vector ref 5 pu) border border) (- cols 4)))
     (%out
       (if (if (< (first inner) 1) #t (< (rest inner) 1))
         (Str8 append
@@ -3748,7 +3896,7 @@
           (%esc "[0m"))
         (Str8 append
           (if bare ""
-            (Str8 append (%goto row col) bsgr (first g) (List ref 1 g) (%emit title) bsgr (across (- (- cols 3) (List length title))) (List ref 2 g)))
+            (Str8 append (%goto row col) (%emit (%box-top g (Vector ref 5 pu) border cols))))
           (Str8 join ""
             (List map (fn (_ r) (Str8 append (%goto (+ row (if bare r (+ r 1))) col) side (cells (+ base r)) side)) (%upto (first inner))))
           (if bare "" (Str8 append (%goto (+ row (- rows 1)) col) bsgr (List ref 4 g) (across (- cols 2)) (List ref 5 g)))
@@ -3765,6 +3913,312 @@
     (Str8 append (%esc "[0m")
       (%goto (+ (first at) (+ edge (first c))) (+ (List ref 1 at) (+ edge (%min (rest c) (- (rest (vt-size h)) 1)))))
       (if (vt-cursor-shown? h) (%esc "[?25h") ""))))
+
+; --- display-menu ---------------------------------------------------------------
+
+; A menu, tmux's: a list of items in a box over its window, the keys typed
+; there going to it while it shows.  A Vector: 0 its items, each nil, a
+; line across, or (NAME CUT LABEL KEY COMMAND DIM), NAME's columns before
+; CUT not shown when it is too long, nil when it is not, LABEL the KEY
+; shown after it, or nil, and DIM one that cannot be chosen; 1 the item
+; chosen, -1 for none; 2 where the box is in the window, (ROW COL ROWS
+; COLS); 3 its title; 4 its border's lines, a choice of menu-border-lines;
+; 5 its -s, -H and -S styles, each nil when not given; 6 whether choosing
+; an item that cannot be chosen leaves it up; 7 the pane it was opened
+; for, which its commands run on.
+
+; The windows' menus, (WINDOW . MENU) by the window's id, and where each
+; window's last menu was, (WINDOW ROW . COL).
+(def %menus ())
+(def %menu-spots ())
+(def %by-id (fn (_ id entries) (List find (fn (_ e) (= (first e) id)) entries)))
+(def %but-id (fn (_ id entries) (List filter (fn (_ e) (not (= (first e) id))) entries)))
+; The shown window's menu, or nil.
+(def %menu-shown
+  (fn (_)
+    (if (null? %menus) ()
+      ((fn (_ e) (if (null? e) () (rest e))) (%by-id (%window-id (%window-at %window)) %menus)))))
+; Window ID's menu made M, nil for none, and every client showing the
+; window to draw it again.
+(def %set-menu!
+  (fn (_ id m)
+    (set! %menus (if (null? m) (%but-id id %menus) (pair (pair id m) (%but-id id %menus))))
+    (%menu-touch! id)
+    (when (if %done #f (= id (%window-id (%window-at %window)))) (%refresh!))))
+; Window ID's menu changed: rendered here, and by the other sessions that
+; link the window.
+(def %menu-touch!
+  (fn (_ id)
+    (set! %touched #t)
+    (List for-each
+      (fn (_ s)
+        (unless (obj-same? s %current)
+          (when (List any? (fn (_ l) (= (rest l) id)) (List ref 11 (first s))) (set! %repaint-due (pair s %repaint-due)))))
+      %sessions)))
+
+; A menu's item NAMEd, a format, with KEY and COMMAND, for pane ID of
+; window WI, as tmux's menu_add_item makes it: nil when its name comes to
+; nothing.  The key shows when it takes a quarter of the client's width
+; at most or there is room for it and the name; a name too long keeps its
+; end and has a > after it.  One led by a - is dim.
+(def %menu-item
+  (fn (_ name key command wi id)
+    (def text (%expand name wi id #f))
+    (def n (str-byte-len text))
+    (def dim (if (< 0 n) (= (ptr-ref (str->ptr text) 0 1) 45) #f))
+    (def named (if dim () (key-name key)))
+    (def most (- %cols 4))
+    (def k (if (null? named) 0 (+ 3 (str-byte-len named))))
+    (def fits (<= k (int/ most 4)))
+    (def label (if (if (null? named) #f (if fits #t (if (< k most) (< n (- most k)) #f))) named ()))
+    (def room (if (if (null? label) #f fits) (- most k) most))
+    (if (= n 0) ()
+      (list (if dim (Str8 sub 1 (- n 1) text) text)
+        (if (< room n) (%max 0 (- (List length (%cells text %plain %plain)) (- room 1))) ())
+        label named (%expand command wi id #f) dim))))
+; ITEM's name in three parts, as %spread's, in style ST, and its key at
+; the right in BASE.
+(def %menu-parts
+  (fn (_ item st base)
+    (def cut (List ref 1 item))
+    (def label (List ref 2 item))
+    (def parts
+      (%spread
+        (Str8 append (first item) (if (null? cut) "" ">") (if (null? label) "" (Str8 append "#[default] #[align=right](" label ")")))
+        st base))
+    (if (null? cut) parts (pair (%drop (first parts) cut) (rest parts)))))
+(def %parts-width (fn (_ parts) (List fold (fn (_ n p) (+ n (List length p))) 0 parts)))
+
+; ARGS as a menu's items, a NAME, KEY and COMMAND each, or an empty NAME
+; for a line, none first or after another; or tmux's message.
+(def %menu-items
+  (fn (_ args wi id)
+    ((fn (self as acc)
+       (match
+         ((null? as) (List reverse acc))
+         ((= 0 (str-byte-len (first as)))
+           (self (rest as) (if (if (null? acc) #t (null? (first acc))) acc (pair () acc))))
+         ((if (null? (rest as)) #t (null? (rest (rest as)))) "not enough arguments")
+         (#t
+           ((fn (_ item) (self (rest (rest (rest as))) (if (null? item) acc (pair item acc))))
+            (%menu-item (first as) (List ref 1 as) (List ref 2 as) wi id)))))
+     args ())))
+; Whether item I of ITEMS can be chosen.
+(def %menu-takes?
+  (fn (_ items i) ((fn (_ item) (if (null? item) #f (not (List ref 5 item)))) (List ref i items))))
+; The first item that can be chosen from I on by STEP, 1 or -1, around
+; the N there are; -1 when none can.
+(def %menu-seek
+  (fn (_ items i step)
+    (def n (List length items))
+    ((fn (self i left)
+       (match
+         ((= left 0) -1)
+         ((%menu-takes? items i) i)
+         (#t (self ((fn (_ k) (match ((< k 0) (- n 1)) ((= k n) 0) (#t k))) (+ i step)) (- left 1)))))
+     i n)))
+
+; display-menu, as tmux runs it, for pane ID of window WI in the session
+; entered, FLAGS and ARGS as given: the menu in place of one the window
+; has.  Answers nil or tmux's message.
+(def %menu!
+  (fn (_ flags args wi id)
+    (def on? (fn (_ letter) (not (null? (command-flag flags letter)))))
+    (def given (fn (_ letter) ((fn (_ v) (if (eq? v #t) () v)) (command-flag flags letter))))
+    (def from
+      ((fn (_ c)
+         (match
+           ((null? c) 0)
+           ((str=? c "-") -1)
+           (#t
+             ((fn (_ k)
+                (match ((null? k) "invalid") ((< k 0) "too small") ((< 4294967295 k) "too large") (#t k)))
+              (%signed c)))))
+       (given "C")))
+    (def lines (given "b"))
+    (match
+      ((null? %client) "no current client")
+      ((str? from) (Str8 append "starting choice " from))
+      (#t
+        ((fn (_ items title)
+           (match
+             ((str? items) items)
+             ((null? items) ())
+             ((if (null? lines) #f (null? (List find (fn (_ n) (str=? n lines)) %box-lines-names)))
+               (Str8 append "menu-border-lines unknown value: " lines))
+             (#t
+               (do (def wid (%window-id (%window-at wi)))
+                   (def n (List length items))
+                   (def rows (+ n 2))
+                   (def cols
+                     (+ 4
+                       (List fold (fn (_ w item) (if (null? item) w (%max w (%parts-width (%menu-parts item %plain %plain)))))
+                         (List length (%cells title %plain %plain)) items)))
+                   (def spot ((fn (_ e) (if (null? e) (pair 0 0) (rest e))) (%by-id wid %menu-spots)))
+                   (def start
+                     (if (if (null? (given "x")) (null? (given "y")) #f) ()
+                       ((fn (_ e) (if (null? e) () (rest e))) (%by-id wi (%status-places)))))
+                   (def at
+                     (%popup-place (given "x") (given "y") rows cols wi id (%pane-rows)
+                       (List append
+                         (list (pair "popup_last_x" (%num (rest spot))) (pair "popup_last_y" (%num (+ (first spot) rows))))
+                         (if (null? start) ()
+                           (list (pair "popup_window_status_line_x" (%num start))
+                             (pair "popup_window_status_line_y" (%num (%pane-rows))))))))
+                   (def m (Vector make 8 ()))
+                   (Vector set! 0 items m)
+                   (Vector set! 1
+                     (match ((on? "M") -1) ((< from 0) -1) ((< from n) (%menu-seek items from 1)) (#t (%menu-seek items (- n 1) -1)))
+                     m)
+                   (Vector set! 2 (list (first at) (rest at) rows cols) m)
+                   (Vector set! 3 title m)
+                   (Vector set! 4 (if (null? lines) (%option "menu-border-lines") lines) m)
+                   (Vector set! 5 (list (given "s") (given "H") (given "S")) m)
+                   (Vector set! 6 (on? "O") m)
+                   (Vector set! 7 id m)
+                   (set! %menu-spots (pair (pair wid at) (%but-id wid %menu-spots)))
+                   (%set-menu! wid m)
+                   ()))))
+         (%menu-items args wi id)
+         (if (on? "T") (%expand (given "T") wi id #f) ""))))))
+
+; The session's windows' menus moved in to fit them, as tmux's
+; menu_resize moves them.
+(def %menus-fit!
+  (fn (_)
+    (def in (fn (_ from size most) (if (< most (+ from size)) (%max 0 (- most size)) from)))
+    (unless (null? %menus)
+      (List for-each
+        (fn (_ w)
+          ((fn (_ e)
+             (unless (null? e)
+               ((fn (_ at)
+                  (Vector set! 2
+                    (list (in (first at) (List ref 2 at) (%pane-rows)) (in (List ref 1 at) (List ref 3 at) %cols)
+                      (List ref 2 at) (List ref 3 at))
+                    (rest e)))
+                (Vector ref 2 (rest e)))))
+           (%by-id (%window-id w) %menus)))
+        %windows))))
+
+; KEY typed while menu M shows, as tmux's menu_key takes it: an item's
+; key chooses it, Enter the one chosen; Up, Down, k, j, PPage, NPage,
+; Home, End, g and G move, over the items that cannot be chosen; Escape,
+; C-c, C-g and q close it; another does nothing.
+(def %menu-key!
+  (fn (_ m key)
+    (def items (Vector ref 0 m))
+    (def n (List length items))
+    (def at (Vector ref 1 m))
+    (def old (%max 0 at))
+    (def wid (%window-id (%window-at %window)))
+    (def takes? (fn (_ i) (%menu-takes? items i)))
+    (def is? (fn (_ names) (List any? (fn (_ k) (str=? k key)) names)))
+    (def to! (fn (_ i) (Vector set! 1 i m) (%menu-touch! wid)))
+    ; from I by STEP to one that can be chosen, or to END
+    (def onto (fn (self i step end) (if (if (takes? i) #t (= i end)) i (self (+ i step) step end))))
+    ; five that can be chosen from I by STEP, or to END
+    (def five
+      (fn (_ i step end)
+        ((fn (self i left)
+           (if (if (= left 0) #t (= i end)) i
+             ((fn (_ k) (self k (if (takes? k) (- left 1) left))) (+ i step))))
+         i 5)))
+    (def choose!
+      (fn (_ i)
+        (match
+          ((< i 0) (%set-menu! wid ()))
+          ((not (takes? i)) (unless (Vector ref 6 m) (%set-menu! wid ())))
+          (#t
+            (do (%set-menu! wid ())
+                (%on-pane! (Vector ref 7 m) (fn (_) (%run-text! (List ref 4 (List ref i items))))))))))
+    (def hit
+      ((fn (self i)
+         (match ((= i n) ()) ((if (takes? i) (if (null? (List ref 3 (List ref i items))) #f (str=? key (List ref 3 (List ref i items)))) #f) i)
+           (#t (self (+ i 1)))))
+       0))
+    (match
+      ((not (null? hit)) (choose! hit))
+      ((is? (lit ("Up" "k" "BTab")))
+        (to! ((fn (self i) ((fn (_ k) (if (if (takes? k) #t (= k old)) k (self k))) (if (< i 1) (- n 1) (- i 1)))) at)))
+      ((is? (lit ("Down" "j")))
+        (to! ((fn (self i) ((fn (_ k) (if (if (takes? k) #t (= k old)) k (self k))) (if (= i (- n 1)) 0 (+ i 1)))) at)))
+      ((is? (lit ("PPage" "C-b"))) (to! (if (< at 6) 0 (five at -1 0))))
+      ((is? (lit ("NPage"))) (to! (onto (if (< (- n 6) at) (- n 1) (five at 1 (- n 1))) -1 0)))
+      ((is? (lit ("Home" "g"))) (to! (onto 0 1 (- n 1))))
+      ((is? (lit ("End" "G"))) (to! (onto (- n 1) -1 0)))
+      ((is? (lit ("Enter"))) (choose! at))
+      ((is? (lit ("Escape" "C-c" "C-g" "q"))) (%set-menu! wid ()))
+      (#t ()))))
+
+; THEN run with pane ID of the shown window its active one, and the one
+; that was active again after, unless THEN made another so, zoomed it or
+; left the window.
+(def %on-pane!
+  (fn (_ id then)
+    (def was %active)
+    (def s %current)
+    (def w %window)
+    (if (if (= id was) #t (not (%holds? %tree id))) (then)
+      (do (set! %active id)
+          (then)
+          (when (if (if (obj-same? s %current) (if %done #f (= w %window)) #f) (%holds? %tree was) #f)
+            (when (if (= %active id) (not (%zoomed?)) (not (%holds? %tree id))) (set! %active was)))))))
+
+; OPTION's style with GIVEN's colours over it, as tmux lays a menu's.
+(def %menu-state
+  (fn (_ option given)
+    (def base (%option-style option %plain))
+    (def s (if (null? given) () (%style-on %plain given base)))
+    (if (null? s) base (list (first s) (List ref 1 s) (List ref 2 base)))))
+; The ends of a line across a menu with LINES.
+(def %menu-joins
+  (fn (_ lines)
+    (def u (fn (_ a b) (Str8 append (%byte 226) (%byte a) (%byte b))))
+    (match
+      ((str=? lines "double") (pair (u 149 160) (u 149 163)))
+      ((str=? lines "heavy") (pair (u 148 163) (u 148 171)))
+      ((str=? lines "simple") (pair "+" "+"))
+      ((if (str=? lines "padded") #t (str=? lines "none")) (pair " " " "))
+      (#t (pair (u 148 156) (u 148 164))))))
+
+; Menu M drawn over the panes, tmux's screen_write_menu, cut at the
+; window's edges, the hidden cursor left on the item chosen, or on the top
+; row for none.
+(def %draw-menu!
+  (fn (_ m)
+    (def at (Vector ref 2 m))
+    (def cols (List ref 3 at))
+    (def lines (Vector ref 4 m))
+    (def g (%popup-glyphs (if (str=? lines "none") "padded" lines)))
+    (def joins (%menu-joins lines))
+    (def styles (Vector ref 5 m))
+    (def own (%menu-state "menu-style" (first styles)))
+    (def chosen (%menu-state "menu-selected-style" (List ref 1 styles)))
+    (def border (%menu-state "menu-border-style" (List ref 2 styles)))
+    (def edge (fn (_ c) (list (pair (%sgr border) c))))
+    (def across (List repeat (- cols 2) (first (edge (List ref 1 g)))))
+    (def line
+      (fn (_ item i)
+        (if (null? item) (List append (edge (first joins)) across (edge (rest joins)))
+          (do (def dim (List ref 5 item))
+              (def base (if (if dim #f (= i (Vector ref 1 m))) chosen own))
+              (def blank (%blank 1 (%sgr base)))
+              (List append (edge (List ref 3 g)) blank
+                (%lay (%menu-parts item (if dim (%style-on base "dim" base) base) base) (- cols 4) (first blank))
+                blank (edge (List ref 3 g)))))))
+    (def rows
+      (pair (%box-top g (Vector ref 3 m) border cols)
+        ((fn (self items i)
+           (if (null? items) (list (List append (edge (List ref 4 g)) across (edge (List ref 5 g))))
+             (pair (line (first items) i) (self (rest items) (+ i 1)))))
+         (Vector ref 0 m) 0)))
+    ((fn (self rows row)
+       (unless (if (null? rows) #t (<= (%pane-rows) row))
+         (do (%out (Str8 append (%goto row (List ref 1 at)) (%emit (%take (first rows) (- %cols (List ref 1 at))))))
+             (self (rest rows) (+ row 1)))))
+     rows (first at))
+    (%out (Str8 append (%esc "[0m") (%goto (%min (- %rows 1) (+ (first at) (+ 1 (Vector ref 1 m)))) (+ (List ref 1 at) 2))))))
 
 ; TEMPLATE with NAME put for its %% or %1, tmux's cmd_template_replace: in
 ; quotes, a ' written '\'' for %%, a " \ $ ; ~ led by a backslash for %%%.
@@ -3874,6 +4328,7 @@
                    (unless repeats (set! %repeat 0))
                    (match
                      ((not (null? %popup)) (do (flush!) (%popup-key! p i (rest k) key) (on (rest k))))
+                     ((if (< 0 %numbers) #f (not (null? (%menu-shown)))) (do (flush!) (%menu-key! (%menu-shown) key) (on (rest k))))
                      ((if (null? %prompt) #f (List ref 4 %prompt)) (on (%edit! p i n)))
                      ((not (null? %prompt))
                        (do (def yes (List ref 3 %prompt))
@@ -4465,11 +4920,12 @@
     (%send! fd (str->ptr s) n)))
 
 ; The options of SCOPE, session, window or server, in name order: x-tmux's
-; window options are mode-keys and window-status-*'s, and it has no
+; window options are mode-keys and menu-*, popup-* and window-status-*, and it has no
 ; server's.
 (def %sorted-options
   (fn (_ scope)
-    (def window? (fn (_ name) (if (str=? name "mode-keys") #t (%prefix? "window-status" name))))
+    (def window?
+      (fn (_ name) (List any? (fn (_ p) (%prefix? p name)) (lit ("menu-" "mode-keys" "popup-" "window-status")))))
     (def server? (fn (_ name) (str=? name "message-limit")))
     (List filter
       (fn (_ s)
@@ -5096,7 +5552,7 @@
   (fn (_)
     (when (List any? (fn (_ x) (obj-same? x %current)) %repaint-due)
       (do (set! %repaint-due (List filter (fn (_ x) (not (obj-same? x %current))) %repaint-due))
-          (unless %done (do (List for-each %place! %windows) (%repaint!)))))
+          (unless %done (%refresh!))))
     (match
       (%done (%end!))
       ((if %touched (not (null? %client)) #f) (do (%render!) (%flush!) (set! %touched #f)))

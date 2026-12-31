@@ -54,6 +54,9 @@
 #             newest first with its key, the selected row black on yellow
 #             and the preview's box, Down and Enter pasting the second;
 #             C-b - deleting the newest automatic one
+#   menu      display-menu's box in the middle of the window, Down and
+#             Enter running an item; C-b < on the window's name and C-b >,
+#             whose h splits the pane
 #   windows   C-b c, 1, l, n, p: windows made and shown, the status line
 #             listing them with tmux's flags; a missing number refused for
 #             a moment; C-b & asked, a no keeping the window and a yes
@@ -566,6 +569,34 @@ sleep 1
 check "popup -- the panes drawn again where it was" "$(screen | grep -c '│')" "0"
 xb popup -E 'exit 3'
 check "popup -- -E closes it as its program ends, with its status" "$?" "3"
+
+# menu: a 5 x 11 box over the middle of the 100 x 29 window, at column
+# 49 - 5 and from row 14 + 2 less its height; Down passes the line and
+# Enter runs the item; C-b < has the window's menu standing on its name
+# in the status line, and C-b > the pane's, whose h splits it
+tmux send-keys -t "$s" 'clear' Enter
+sleep 1
+xb menu -T M A a 'setb -b oracle-menu a' '' Bee b 'setb -b oracle-menu b'
+wait_for 'Bee (b)'
+check "menu -- its box in the middle, titled" "$(row 12)" "$(printf '%44s' '')┌─M───────┐"
+check "menu -- an item, its key at the right, and a line across" "$(row 13)$(row 14)" \
+	"$(printf '%44s' '')│ A   (a) │$(printf '%44s' '')├─────────┤"
+tmux send-keys -t "$s" Down Enter
+sleep 1
+check "menu -- Down and Enter run the second item, the box gone" "$(xb showb -b oracle-menu)$(screen | grep -c '│')" "b0"
+xb deleteb -b oracle-menu
+tmux send-keys -t "$s" C-b '<'
+wait_for 'New At End'
+check "menu -- C-b < stands on the window's name" "$(row 29)" "    └────────────────┘"
+tmux send-keys -t "$s" q
+sleep 1
+tmux send-keys -t "$s" C-b '>'
+wait_for 'Vertical Split'
+tmux send-keys -t "$s" h
+sleep 1
+check "menu -- C-b > and h split the pane" "$(xb lsp | wc -l | tr -d ' ')" "2"
+xb killp
+sleep 1
 
 # the screen as the copy checks left it, for attach's
 tmux send-keys -t "$s" 'clear; echo still-here' Enter
@@ -1105,6 +1136,15 @@ moved() {
 	$1 kill-session -t mv
 }
 both "swap-window, move-window -a -k -r -d, break-pane, join-pane and their refusals, across sessions" moved
+offset() {
+	ws() { $1 lsw -t of -F '#I:#W#F' | tr '\n' ' '; echo; }
+	$1 new -d -s of $(sized $1); $1 renamew -t of:0 a; $1 neww -d -t of: -n b; $1 neww -d -t of: -n c
+	said $1 selectw -t of:+1; ws $1; said $1 selectw -t of:-; ws $1; said $1 selectw -t of:-4; ws $1
+	said $1 selectw -t of:+x; said $1 selectw -t of:+0; said $1 swapw -d -s of:- -t of:+; ws $1
+	said $1 movew -s of:0 -t of:+5; ws $1; said $1 movew -s of:1 -t of:-9
+	$1 kill-session -t of
+}
+both "windows by + and -, a number after them, around the ends, and none there" offset
 respawned() {
 	seen() { sleep 1; $1 capture-pane -p -t "$2" | sed 's/ *$//' | grep -v '^$'; }
 	mkdir -p $fx/rd; $1 new -d -s rs $(sized $1); $1 splitw -t rs; $1 respawnp -k -t rs:0.1 'echo second; sleep 30'
