@@ -14,6 +14,12 @@
 ;   #{==:A,B}          1 when A and B are the same, else 0; != < > <= >=
 ;                      compare too, || and && join
 ;   #{=N:X} #{=-N:X}   X's first N characters, or its last N
+;   #{m:P,X}           1 when the glob P matches all of X, else 0; m/r: a
+;                      regular expression matching in X, m/i: either case,
+;                      m/ri: both (tmux/match)
+;   #{C:P}             the number, from 1, of the first of the pane's lines
+;                      on the screen that has the glob P in it, 0 for
+;                      none; C/r:, C/i: and C/ri: as m's
 ;   #{l:X}             X as it is, not expanded
 ;   #{b:X} #{d:X}      X's last path part, or the rest
 ;   #{t:X} #{t/p:X}    X, seconds since the epoch, as a local time: as C's
@@ -30,7 +36,8 @@
 ;                      the last line the command wrote as tmux shows it;
 ;                      empty when it answers nil.  ( ) inside it nest
 ;
-; A value comes from LOOKUP, (fn (_ name)) answering a string or nil.
+; A value comes from LOOKUP, (fn (_ name)) answering a string or nil; the
+; screen C searches is the value of "C:", its lines ended by newlines.
 ; format-time writes the strftime conversions in a text, as tmux writes
 ; them in the status line, from a local time.  A format is read a byte at
 ; a time; the values are not, so they may hold any character.
@@ -44,6 +51,7 @@
 (def %blen (prim-ref (lit str) (lit byte-len)))
 (def %bsub (prim-ref (lit str) (lit byte-sub)))
 (import tmux/num tmux-num tmux-int)
+(import tmux/match matcher)
 (def %num tmux-num)
 (def %int (fn (_ s) (guard (e ()) (tmux-int s 10))))
 
@@ -141,6 +149,8 @@
       ((%starts? ">:" e) (compare 2 (fn (_ a b) (%less? b a))))
       ((%starts? "||:" e) (compare 3 (fn (_ a b) (if (format-true? a) #t (format-true? b)))))
       ((%starts? "&&:" e) (compare 3 (fn (_ a b) (if (format-true? a) (format-true? b) #f))))
+      ((not (null? (%flags "m" e))) (%matches (%flags "m" e) lookup))
+      ((not (null? (%flags "C" e))) (%search (%flags "C" e) lookup))
       ((%starts? "l:" e) (%from e 2))
       ((%starts? "b:" e) (%last-part (%inner (%from e 2) lookup)))
       ((%starts? "d:" e) (%dir (%inner (%from e 2) lookup)))
@@ -154,6 +164,36 @@
          (%find e 1 58)))
       (#t (%value e lookup)))))
 (def %second (fn (_ xs) (if (null? (rest xs)) "" (first (rest xs)))))
+; E as the modifier LETTER, alone or with /FLAGS, and its subject: (FLAGS
+; . SUBJECT), or nil when it is not one.
+(def %flags
+  (fn (_ letter e)
+    (def slash (%starts? (Str8 append letter "/") e))
+    (def colon (if (if slash #t (%starts? (Str8 append letter ":") e)) (%find e 1 58) -1))
+    (if (< colon 0) () (pair (if slash (%bsub e 2 (- colon 2)) "") (%from e (+ colon 1))))))
+; The question PATTERN asks of a text with FLAGS, r a regular expression
+; and i either case.
+(def %asks
+  (fn (_ flags pattern)
+    (def has? (fn (_ b) (not (< (%find flags 0 b) 0))))
+    (matcher pattern (has? 114) (has? 105))))
+; m: the pattern to the first comma, the text all that is after it;
+; nothing with no comma.
+(def %matches
+  (fn (_ m lookup)
+    (def xs (%split (rest m)))
+    (if (null? (rest xs)) ""
+      (if ((%asks (first m) (format-expand (first xs) lookup)) (format-expand (Str8 join "," (rest xs)) lookup)) "1" "0"))))
+; C: the number of the first line that matches, a glob anywhere in it.
+(def %search
+  (fn (_ m lookup)
+    (def term (format-expand (rest m) lookup))
+    (def regex? (not (< (%find (first m) 0 114) 0)))
+    (def hit? (%asks (first m) (if regex? term (Str8 append "*" term "*"))))
+    (def shown (lookup "C:"))
+    (if (null? shown) "0"
+      ((fn (self lines k) (match ((null? lines) "0") ((hit? (first lines)) (%num k)) (#t (self (rest lines) (+ k 1)))))
+       (Str8 split "\n" shown) 1))))
 ; A condition's value: a format's expansion, or a name's value.
 (def %cond (fn (_ c lookup) (if (%starts? "#" c) (format-expand c lookup) (%value c lookup))))
 ; A modifier's subject: a format, or a name.

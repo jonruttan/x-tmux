@@ -87,7 +87,7 @@
   proto-fields)
 (import tmux/paste paste-empty paste-buffers paste-name paste-data paste-created paste-size paste-named paste-top
   paste-free paste-add paste-set paste-rename paste-sorted paste-sample paste-shown)
-(import tmux/tree tree-enter tree-start tree-build tree-key tree-up tree-down tree-resize tree-current tree-tagged tree-screen)
+(import tmux/tree tree-start tree-build tree-key tree-up tree-down tree-resize tree-current tree-tagged tree-screen)
 (import tmux/clock clock-runs clock-text clock-draw)
 
 (import x/core/doors str-make str->ptr ptr->str ptr->int int->ptr ptr-ref ptr-set! ptr-ref-word ptr-set-word! ptr-call str-byte-len
@@ -203,6 +203,9 @@
       ((null? (%pane-clock p)) others)
       ((%clock-on? p) (pair "clock-mode" others))
       (#t (List append others (lit ("clock-mode")))))))
+; Whether pane ID's tree mode is the one that shows: choose-tree and
+; find-window let it be, as tmux does.
+(def %tree-shows? (fn (_ id) (if (%in-mode? (%pane id)) (str=? (first (%modes (%pane id))) "tree-mode") #f)))
 ; Whether pane P is in a mode.
 (def %in-mode? (fn (_ p) (not (null? (%modes p)))))
 
@@ -1724,7 +1727,7 @@
       "bind -N \"Select the next window\" n next-window" "bind -N \"Select the next pane\" o select-pane -t :.+"
       "bind -N \"Select the previous window\" p previous-window" "bind -N \"Display pane numbers\" q display-panes"
       "bind -N \"Choose a session from a list\" s choose-tree -Zs" "bind -N \"Choose a window from a list\" w choose-tree -Zw"
-      "bind -N \"Show a clock\" t clock-mode"
+      "bind -N \"Show a clock\" t clock-mode" "bind -N \"Search for a pane\" f command-prompt { find-window -Z \"%%\" }"
       "bind -N \"Kill the active pane\" x confirm-before -p \"kill-pane #P? (y/n)\" kill-pane"
       "bind -N \"Zoom the active pane\" z resize-pane -Z"
       (Str8 append "bind -N \"Display window menu\" < { display-menu -x W -y W -T '#[align=centre]#{window_index}:#{window_name}'"
@@ -2214,11 +2217,19 @@
            (if (if (null? order) (on? "O") #f) "invalid sort order"
              (pane!
                (fn (_ id wi)
-                 (%choose-tree! id wi (if (null? order) (lit index) order) (on? "r") (on? "N") (on? "Z")
-                   (match ((on? "s") (lit session)) ((on? "w") (lit window)) (#t (lit pane)))
-                   (if (on? "f") (command-flag flags "f") ()) (format %tree-format)
-                   (if (null? args) %tree-command (first args)))))))
+                 (unless (%tree-shows? id)
+                   (%choose-tree! id wi (if (null? order) (lit index) order) (on? "r") (on? "N") (on? "Z")
+                     (match ((on? "s") (lit session)) ((on? "w") (lit window)) (#t (lit pane)))
+                     (if (on? "f") (command-flag flags "f") ()) (format %tree-format)
+                     (if (null? args) %tree-command (first args))))))))
          (if (on? "O") (%tree-order (command-flag flags "O")) ())))
+      ((is? "find-window")
+        (pane!
+          (fn (_ id wi)
+            (unless (%tree-shows? id)
+              (%choose-tree! id wi (lit index) #f #f (on? "Z") (lit pane)
+                (%find-filter (first args) (on? "C") (on? "N") (on? "T") (on? "r") (on? "i")) %tree-format
+                %tree-command)))))
       ((is? "clock-mode") (pane! (fn (_ id wi) (%clock! id))))
       ((is? "command-prompt")
         (done (%command-prompt! (command-flag flags "p") (command-flag flags "I") (if (null? args) () (first args)))))
@@ -2872,6 +2883,8 @@
                        (List find (fn (_ x) (if (= x (List ref 2 w)) #f (%holds? (List ref 1 w) x))) %recent)))
               "-" "")
             (if (if (List ref 7 w) (= id (List ref 2 w)) #f) "Z" "")))
+        ; what #{C:} searches, the pane's own lines whatever mode is over them
+        ((str=? name "C:") ((fn (_ h) (Str8 join "\n" (capture-lines h (capture-range h () ()) #f #f #f #f))) (%pane-screen p)))
         ((str=? name "pane_in_mode") (%num (List length (%modes p))))
         ((str=? name "pane_mode") (if (%in-mode? p) (first (%modes p)) ""))
         ((str=? name "client_width") (%num %cols))
@@ -3252,11 +3265,10 @@
   (fn (_ order reversed off zoom filter format command)
     (unless (null? (paste-buffers %paste))
       (do (def build
-            (fn (_ order reversed)
-              (def all (paste-sorted %paste order reversed))
-              (def item (fn (_ b) (list (paste-name b) (paste-name b) (%buffer-expand format b))))
-              (def kept (if (null? filter) all (List filter (fn (_ b) (format-true? (%buffer-expand filter b))) all)))
-              (List map item (if (null? kept) all kept))))
+            (fn (_ order reversed filter)
+              (List map (fn (_ b) (list (paste-name b) (paste-name b) (%buffer-expand format b)))
+                (List filter (fn (_ b) (if (null? filter) #t (format-true? (%buffer-expand filter b))))
+                  (paste-sorted %paste order reversed)))))
           (def show
             (fn (_ name cols rows)
               ((fn (_ b) (if (null? b) () (List map paste-shown (Str8 split "\n" (paste-data b)))))
@@ -3267,8 +3279,8 @@
           (def p (%pane %active))
           (def rect (%pane-rect p))
           (%set-pane! (%with-choose p
-                        (list (tree-enter build show (List ref 2 rect) (List ref 3 rect) (lit (creation name size))
-                                order reversed (if off (lit off) (lit normal)))
+                        (list (tree-start build show (List ref 2 rect) (List ref 3 rect) (lit (creation name size))
+                                order reversed (if off (lit off) (lit normal)) () () filter)
                           zoomed command %paste-gen (lit buffer))))
           (%choose-touch! (%pane %active))
           (%name-due! %window)))))
@@ -3407,8 +3419,8 @@
 
 ; choose-tree's items: every session's, by ORDER, REVERSED, a session's
 ; windows under it, a window's panes under it, the panes FILTER is true
-; for and the windows and sessions holding them, all when it is true for
-; none, each's line FORMAT; a session shut when SHUT is session, a window
+; for, every one when it is nil, and the windows and sessions holding
+; them, each's line FORMAT; a session shut when SHUT is session, a window
 ; when it is session or window.  A session's tag is (0 SID), a window's
 ; (1 SID INDEX), a pane's (2 SID INDEX ID).
 (def %tree-items
@@ -3446,7 +3458,7 @@
                   (if (eq? order (lit name)) (by-name %sessions %record-name)
                     (List sort (fn (_ a b) (< (List ref 5 (first a)) (List ref 5 (first b)))) %sessions))))))
     (unless (null? home) (%enter! home))
-    (if (if (null? items) (not (null? filter)) #f) (%tree-items order reversed () format shut) items)))
+    items))
 
 ; What Enter runs choose-tree's command on for the item TAG: tmux's
 ; window_tree_get_target, =SESSION:, =SESSION:INDEX., or
@@ -3597,11 +3609,26 @@
     (%clock-under! id)
     (def p (%pane id))
     (def rect (%pane-rect p))
-    (def t (tree-start (fn (_ o r) (%tree-items o r filter format kind)) %tree-show (List ref 2 rect) (List ref 3 rect)
-             (lit (index name)) order reversed (if off (lit off) (lit normal)) "preview" start))
+    (def t (tree-start (fn (_ o r f) (%tree-items o r f format kind)) %tree-show (List ref 2 rect) (List ref 3 rect)
+             (lit (index name)) order reversed (if off (lit off) (lit normal)) "preview" start filter))
     (%set-pane! (%with-choose (%pane id) (list t zoomed command %paste-gen (lit tree))))
     (%choose-touch! (%pane id))
     (%name-due! %window)))
+
+; find-window's filter for TEXT, tmux's cmd_find_window_exec: a pane
+; whose screen has it when CONTENT, whose window's name has it when NAME,
+; and whose title does when TITLE, all three when none is asked for;
+; REGEX takes it as a regular expression, FOLD in either case.
+(def %find-filter
+  (fn (_ text content name title regex fold)
+    (def every (not (if content #t (if name #t title))))
+    (def flags (match ((if regex fold #f) "/ri") (regex "/r") (fold "/i") (#t "")))
+    (def star (if regex "" "*"))
+    (def in (fn (_ value) (Str8 append "#{m" flags ":" star text star ",#{" value "}}")))
+    ((fn (self xs) (if (null? (rest xs)) (first xs) (Str8 append "#{||:" (first xs) "," (self (rest xs)) "}")))
+     (List append (if (if every #t content) (list (Str8 append "#{C" flags ":" text "}")) ())
+       (if (if every #t name) (list (in "window_name")) ())
+       (if (if every #t title) (list (in "pane_title")) ())))))
 
 ; --- clock-mode ---------------------------------------------------------------
 

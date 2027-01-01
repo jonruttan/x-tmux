@@ -57,6 +57,7 @@
   int+ int- int* int< int=
   ptr->int int->ptr str-byte-sub int/ int%)
 (import tmux/num tmux-num)
+(import tmux/match regex-read)
 (def %min (fn (_ a b) (if (< a b) a b)))
 (def %max (fn (_ a b) (if (< a b) b a)))
 
@@ -490,12 +491,9 @@
 ; expression only where it has one of its special characters, as tmux's.
 (def %special? (fn (_ text) (List find (fn (_ ch) (not (null? (Str8 index-of ch text)))) %specials)))
 (def %specials (lit ("^" "$" "*" "+" "(" ")" "?" "[" "]" "." "\\")))
-; x/type/regex loaded once, at the first regular expression.
-(def %regex-loaded #f)
-(def %regex! (fn (_) (unless %regex-loaded (do (import x/type/regex) (set! %regex-loaded #t)))))
 (def %query
   (fn (_ text regex)
-    (list text (if regex (guard (e #f) (do (%regex!) (Regex compile text))) ()) (str=? text (%lower text))
+    (list text (if regex (regex-read text) ()) (str=? text (%lower text))
       (not (null? (Str8 index-of "\n" text))))))
 ; The search LAST, (TEXT REGEX DOWN), as %query has it.
 (def %asked (fn (_ last) (%query (first last) (List ref 1 last))))
