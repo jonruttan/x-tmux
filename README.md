@@ -45,6 +45,7 @@ The prefix is C-b, and after it, as tmux binds its keys:
     z     zoom the active pane to fill the window, or put it back
     ;     the pane active before
     q     show the panes' numbers; a digit then picks that pane
+    t     show a clock over the active pane, until a key
     {     swap the active pane with the one before it
     }     swap it with the one after it
     C-o   rotate the panes forward through their places
@@ -87,7 +88,7 @@ and the one shown before it `-`; closing the shown window shows that one.
 The status line's parts and styles are options, below.
 A question on the status line takes `y` for yes and any other key for no.
 A window is named after its active pane's foreground program, `[tmux]`
-while that pane is in copy mode or buffer mode, looked at as its panes write and at most
+while that pane is in a mode, looked at as its panes write and at most
 every half second, as tmux's automatic-rename names it; the name is the
 kernel's for the process.  C-b `,` asks for a name on the status line,
 the old one there to edit with emacs's keys, Enter taking it and Escape
@@ -104,7 +105,7 @@ select-pane, last-pane, select-window, next-window, previous-window,
 last-window, rename-window, resize-pane, swap-pane, rotate-window,
 select-layout, next-layout, previous-layout, display-panes, copy-mode,
 paste-buffer, list-buffers, choose-buffer, delete-buffer, set-buffer,
-choose-tree, display-menu, display-popup, send-prefix, switch-client and
+choose-tree, clock-mode, display-menu, display-popup, send-prefix, switch-client and
 detach-client, those of the
 shell below,
 with command-prompt,
@@ -182,6 +183,14 @@ window and C-b `>` one for the pane, with those of tmux's items whose
 commands are here: not marking, floating a pane, `New After`, pasting or
 copy mode's.  `-c` and the mouse are not here: `-M` starts with no item
 chosen.
+
+    clock-mode [-t PANE]
+
+`clock-mode`, C-b `t`, shows the time over the pane in cells 5 rows high,
+as plain text where that does not fit, until a key is typed: the key puts
+the clock away and goes nowhere else, unless the root table binds it,
+which then runs with the clock left up.  A mode entered over the clock
+shows it again as it ends.
 
     display-popup, popup [-BCEkN] [-b LINES] [-d DIR] [-e NAME=VALUE] [-h ROWS] [-s STYLE]
         [-S STYLE] [-t PANE] [-T TITLE] [-w COLS] [-x X] [-y Y] [COMMAND [ARGUMENT...]]
@@ -421,6 +430,8 @@ options, with tmux's defaults:
     repeat-time         500, milliseconds a -r key repeats
     history-limit       2000, rows a new pane keeps
     mode-keys           emacs, or vi when VISUAL or EDITOR is vi's
+    clock-mode-colour   blue, for tmux's theme blue
+    clock-mode-style    24; or 12, 12-with-seconds, 24-with-seconds
     menu-border-lines   single
     menu-border-style   bg=black,fg=white, for tmux's dark grey and light grey
     menu-selected-style bg=yellow,fg=black, for tmux's yellow and black
@@ -472,13 +483,14 @@ window_active, window_last_flag, window_zoomed_flag, window_panes,
 window_width, window_height, window_linked, window_linked_sessions,
 window_linked_sessions_list; pane_id, pane_index, pane_title (the host,
 as tmux gives it), pane_current_command, pane_pid, pane_width,
-pane_height, pane_active, pane_in_mode, cursor_x and cursor_y (the
+pane_height, pane_active, pane_in_mode (how many modes it is in),
+pane_mode (the one that shows), cursor_x and cursor_y (the
 pane's cursor, each from 0); client_width, client_height,
 client_prefix; host, host_short, pid; in a hook's commands, hook and
 hook_session, hook_session_name, hook_window, hook_window_name and
 hook_pane as tmux gives them; and an option by its name.
 status-left, status-right and display-message write strftime's `%H %M
-%S %d %e %m %y %Y %b %h %B %a %A %I %p %R %T %D %F %j` and `%%` first.
+%S %d %e %k %l %m %y %Y %b %h %B %a %A %I %p %R %T %D %F %j` and `%%` first.
 
 source-file from the prompt shows a file that does not read in the same
 view, and a failing command's message on the status line.

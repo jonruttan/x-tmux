@@ -227,7 +227,7 @@
 (def %two (fn (_ n) (if (< n 10) (Str8 append "0" (%num n)) (%num n))))
 (def %pad (fn (_ n) (if (< n 10) (Str8 append " " (%num n)) (%num n))))
 
-; TEXT with strftime's %H %M %S %d %e %m %y %Y %b %h %B %a %A %I %p %R %T
+; TEXT with strftime's %H %k %M %S %d %e %m %y %Y %b %h %B %a %A %I %l %p %R %T
 ; %D %F %j and %% written for date D, an alist as Date local gives one;
 ; any other conversion as it is.
 (def format-time
@@ -254,6 +254,8 @@
           ((= c 97) (List ref (f 'wday) %days))
           ((= c 65) (List ref (f 'wday) %day-names))
           ((= c 73) (%two (hour12)))
+          ((= c 107) (%pad (f 'hour)))
+          ((= c 108) (%pad (hour12)))
           ((= c 112) (if (< (f 'hour) 12) "AM" "PM"))
           ((= c 82) (Str8 append (self 72) ":" (self 77)))
           ((= c 84) (Str8 append (self 72) ":" (self 77) ":" (self 83)))
