@@ -57,6 +57,7 @@
 #   menu      display-menu's box in the middle of the window, Down and
 #             Enter running an item; C-b < on the window's name and C-b >,
 #             whose h splits the pane
+#   clock     C-b t: the time over the pane, a key putting it away
 #   windows   C-b c, 1, l, n, p: windows made and shown, the status line
 #             listing them with tmux's flags; a missing number refused for
 #             a moment; C-b & asked, a no keeping the window and a yes
@@ -597,6 +598,20 @@ sleep 1
 check "menu -- C-b > and h split the pane" "$(xb lsp | wc -l | tr -d ' ')" "2"
 xb killp
 sleep 1
+
+# clock: 5 characters of 6 columns in the middle of the 100 x 29 pane, so
+# from column 50 - 15 and row 14 - 3: the colon's cells in column 50, on
+# the second row and the fourth
+tmux send-keys -t "$s" 'clear' Enter
+sleep 1
+tmux send-keys -t "$s" C-b t
+sleep 2
+check "clock -- C-b t shows the time, its colon in the middle" \
+	"$(for r in 12 13 14 15 16; do row $r | cut -c50 | sed 's/^$/ /'; done | tr -d '\n')" " # # "
+check "clock -- the pane is in clock-mode" "$(xb display -p '#{pane_in_mode} #{pane_mode}')" "1 clock-mode"
+tmux send-keys -t "$s" x
+sleep 1
+check "clock -- a key puts it away and is not typed" "$(xb display -p '#{pane_in_mode}')$(screen | grep -c 'x$\|##')" "00"
 
 # the screen as the copy checks left it, for attach's
 tmux send-keys -t "$s" 'clear; echo still-here' Enter

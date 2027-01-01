@@ -88,6 +88,7 @@
 (import tmux/paste paste-empty paste-buffers paste-name paste-data paste-created paste-size paste-named paste-top
   paste-free paste-add paste-set paste-rename paste-sorted paste-sample paste-shown)
 (import tmux/tree tree-enter tree-start tree-build tree-key tree-up tree-down tree-resize tree-current tree-tagged tree-screen)
+(import tmux/clock clock-runs clock-text clock-draw)
 
 (import x/core/doors str-make str->ptr ptr->str ptr->int int->ptr ptr-ref ptr-set! ptr-ref-word ptr-set-word! ptr-call str-byte-len
   str-byte-sub str-byte-ref int= int/ int% ffi-dlopen ffi-dlsym obj-same?)
@@ -167,17 +168,43 @@
 (def %pane-choose (fn (_ p) (List ref 7 p)))
 (def %pane-start (fn (_ p) (List ref 8 p)))
 (def %pane-cwd (fn (_ p) (List ref 9 p)))
+(def %pane-clock (fn (_ p) (List ref 10 p)))
 (def %with-copy
   (fn (_ p c)
     (list (%pane-id p) (%pane-pid p) (%pane-fd p) (%pane-screen p) (%pane-rect p) c
       ((fn (_ s) (if (null? s) (%pane-search p) s)) (if (null? c) () (copy-searched c)))
-      (%pane-choose p) (%pane-start p) (%pane-cwd p))))
+      (%pane-choose p) (%pane-start p) (%pane-cwd p) (%pane-clock p))))
 (def %with-choose
   (fn (_ p m)
     (list (%pane-id p) (%pane-pid p) (%pane-fd p) (%pane-screen p) (%pane-rect p) (%pane-copy p) (%pane-search p) m
-      (%pane-start p) (%pane-cwd p))))
-; Whether pane P shows a mode, copy or buffer.
-(def %in-mode? (fn (_ p) (if (null? (%pane-copy p)) (not (null? (%pane-choose p))) #t)))
+      (%pane-start p) (%pane-cwd p) (%pane-clock p))))
+(def %with-clock
+  (fn (_ p k)
+    (list (%pane-id p) (%pane-pid p) (%pane-fd p) (%pane-screen p) (%pane-rect p) (%pane-copy p) (%pane-search p)
+      (%pane-choose p) (%pane-start p) (%pane-cwd p) k)))
+; Whether pane P shows its clock: not while a mode entered since is over
+; it.
+(def %clock-on?
+  (fn (_ p)
+    (def k (%pane-clock p))
+    (match
+      ((null? k) #f)
+      ((not (List ref 3 k)) #t)
+      ((null? (%pane-copy p)) (null? (%pane-choose p)))
+      (#t #f))))
+; Pane P's modes by tmux's names, the one that shows first.
+(def %modes
+  (fn (_ p)
+    (def m (%pane-choose p))
+    (def others
+      (List append (if (null? m) () (list (if (eq? (List ref 4 m) (lit tree)) "tree-mode" "buffer-mode")))
+        (if (null? (%pane-copy p)) () (lit ("copy-mode")))))
+    (match
+      ((null? (%pane-clock p)) others)
+      ((%clock-on? p) (pair "clock-mode" others))
+      (#t (List append others (lit ("clock-mode")))))))
+; Whether pane P is in a mode.
+(def %in-mode? (fn (_ p) (not (null? (%modes p)))))
 
 ; A window: (INDEX TREE ACTIVE NAME AUTO CHECKED DUE ZOOMED ORDER LAYOUT
 ; ID), its layout, its active pane's id, its name, whether the name
@@ -449,7 +476,7 @@
     (def child (%shell cols rows cwd id () ()))
     (when (null? child) (Err raise 'io "x-tmux: no pseudo-terminal for a pane" ()))
     (def screen (vt-origin! (vt-make-history rows cols (%option "history-limit")) (first rect) (List ref 1 rect)))
-    (set! %panes (List append %panes (list (list id (first child) (rest child) screen rect () () () () cwd))))
+    (set! %panes (List append %panes (list (list id (first child) (rest child) screen rect () () () () cwd ()))))
     (set! %recent (pair id %recent))
     id))
 
@@ -471,7 +498,7 @@
     (def reset (%reset-screen (List ref 2 rect)))
     (vt-feed! screen (str->ptr reset) (str-byte-len reset))
     (vt-touch! screen)
-    (%set-pane! (list id (first child) (rest child) screen rect () () () start dir))
+    (%set-pane! (list id (first child) (rest child) screen rect () () () start dir ()))
     (set! %touched #t)))
 
 ; Window WI shown and its panes but the first in its order ended, the
@@ -537,8 +564,9 @@
         (def m
           (if (null? (%pane-choose p)) ()
             (%choose-with (%pane-choose p) (if same (first (%pane-choose p)) (tree-resize (first (%pane-choose p)) rows cols)))))
-        (%set-pane! (list (%pane-id p) (%pane-pid p) (%pane-fd p) screen rect c (%pane-search p) m (%pane-start p) (%pane-cwd p)))
-        (unless (null? m) (%choose-touch! (%pane (%pane-id p)))))
+        (%set-pane! (list (%pane-id p) (%pane-pid p) (%pane-fd p) screen rect c (%pane-search p) m (%pane-start p) (%pane-cwd p) (%pane-clock p)))
+        (unless (null? m) (%choose-touch! (%pane (%pane-id p))))
+        (unless (null? (%pane-clock p)) (%touch-pane! (%pane (%pane-id p)))))
       (List map (fn (_ r) (if (if (List ref 7 w) (= (first r) (List ref 2 w)) #f) (pair (first r) whole) r))
         (layout-rects (List ref 1 w) 0 0)))))
 
@@ -751,17 +779,6 @@
     (when (< k (List length order))
       (do (%unzoom!) (%activate! (List ref k order)) (%name-due! %window)))))
 
-; Each digit as tmux's clock draws it, a letter a row: F all 5 cells, S
-; the first and the last, L the first, R the last.
-(def %digits (lit ("FSSSF" "RRRRR" "FRFLF" "FRFRF" "SSFRR" "FLFRF" "FLFSF" "FRRRR" "FSFSF" "FSFRF")))
-(def %runs
-  (fn (_ letter)
-    (match
-      ((str=? letter "F") (lit ((0 5))))
-      ((str=? letter "S") (lit ((0 1) (4 1))))
-      ((str=? letter "L") (lit ((0 1))))
-      (#t (lit ((4 1)))))))
-
 ; Each shown pane's number over it, as tmux's display-panes draws it, red
 ; for the active pane and blue for the others: in tmux's clock digits in
 ; a pane 5 cells a digit wide and 7 rows high, else as text in its
@@ -791,7 +808,7 @@
               (def left (+ col (Num quotient (- cols (- (* len 6) 1)) 2)))
               ((fn (self d)
                  (when (< d len)
-                   (do (def shape (List ref (%to-int (Str8 sub d 1 text)) %digits))
+                   (do (def digit (Str8 sub d 1 text))
                        ((fn (self j)
                           (when (< j 5)
                             (do (List for-each
@@ -799,7 +816,7 @@
                                     (%out (Str8 append (%goto (+ top j) (+ (+ left (* d 6)) (first run)))
                                             (%esc (Str8 append "[0;4" colour "m")) (Str8 pad-right (List ref 1 run) #\space "")
                                             (%esc "[0m"))))
-                                  (%runs (Str8 sub j 1 shape)))
+                                  (clock-runs digit j))
                                 (self (+ j 1)))))
                         0)
                        (self (+ d 1)))))
@@ -1707,6 +1724,7 @@
       "bind -N \"Select the next window\" n next-window" "bind -N \"Select the next pane\" o select-pane -t :.+"
       "bind -N \"Select the previous window\" p previous-window" "bind -N \"Display pane numbers\" q display-panes"
       "bind -N \"Choose a session from a list\" s choose-tree -Zs" "bind -N \"Choose a window from a list\" w choose-tree -Zw"
+      "bind -N \"Show a clock\" t clock-mode"
       "bind -N \"Kill the active pane\" x confirm-before -p \"kill-pane #P? (y/n)\" kill-pane"
       "bind -N \"Zoom the active pane\" z resize-pane -Z"
       (Str8 append "bind -N \"Display window menu\" < { display-menu -x W -y W -T '#[align=centre]#{window_index}:#{window_name}'"
@@ -1753,7 +1771,9 @@
 ; The border-lines options' choices, in tmux's order.
 (def %box-lines-names (lit ("single" "double" "heavy" "simple" "rounded" "padded" "none")))
 (def %option-specs
-  (list (list "display-panes-time" (lit number) 1000 1 2147483647)
+  (list (list "clock-mode-colour" (lit colour) "blue" () ())
+    (list "clock-mode-style" (lit choice) "24" (lit ("12" "24" "12-with-seconds" "24-with-seconds")) ())
+    (list "display-panes-time" (lit number) 1000 1 2147483647)
     (list "display-time" (lit number) 750 0 2147483647)
     (list "history-limit" (lit number) 2000 0 2147483647)
     (list "menu-border-lines" (lit choice) "single" %box-lines-names ())
@@ -1786,6 +1806,13 @@
     (list "window-status-separator" (lit string) " " () ())
     (list "window-status-style" (lit style) "default" () ())))
 
+; Option NAME's entry, nil for none; clock-mode-color is tmux's other name
+; for clock-mode-colour.
+(def %option-spec
+  (fn (_ name)
+    (def own (if (str=? name "clock-mode-color") "clock-mode-colour" name))
+    (List find (fn (_ s) (str=? (first s) own)) %option-specs)))
+
 ; The options' values, (NAME . VALUE).
 (def %options ())
 (def %option (fn (_ name) (rest (List find (fn (_ o) (str=? (first o) name)) %options))))
@@ -1803,11 +1830,11 @@
 ; panes are placed again when the status line comes or goes.
 (def %set-option!
   (fn (_ name value)
-    (def spec (List find (fn (_ s) (str=? (first s) name)) %option-specs))
+    (def spec (%option-spec name))
     (def kind (if (null? spec) () (List ref 1 spec)))
     (def put!
       (fn (_ v)
-        (set! %options (List map (fn (_ o) (if (str=? (first o) name) (pair name v) o)) %options))
+        (set! %options (List map (fn (_ o) (if (str=? (first o) (first spec)) (pair (first o) v) o)) %options))
         (unless (null? %current) (if (str=? name "status") (%redraw!) (%draw-status)))
         ()))
     (match
@@ -1828,6 +1855,11 @@
       ((eq? kind (lit choice))
         (if (null? (List find (fn (_ c) (str=? c value)) (List ref 3 spec))) (Str8 append "unknown value: " value)
           (do (when (str=? name "mode-keys") (set! %vi (str=? value "vi"))) (put! value))))
+      ((eq? kind (lit colour))
+        (if (if (List any? (fn (_ c) (not (null? (Str8 index-of c value)))) (lit ("," " "))) #t
+              (if (str=? value "") #f (null? (%style-on %plain (Str8 append "fg=" value) %plain))))
+          (Str8 append "invalid colour: " value)
+          (put! value)))
       ((eq? kind (lit key)) ((fn (_ k) (if (null? k) (Str8 append "bad key: " value) (put! k))) (key-name value)))
       (#t (if (null? (%style-on %plain value %plain)) (Str8 append "invalid style: " value) (put! value))))))
 
@@ -1982,6 +2014,7 @@
 ; LINES shown so over pane ID.
 (def %show-lines-in!
   (fn (_ id lines)
+    (%clock-under! id)
     (def p (%pane id))
     (def rect (%pane-rect p))
     (def screen (vt-origin! (vt-make (List ref 2 rect) (List ref 3 rect)) (first rect) (List ref 1 rect)))
@@ -2052,7 +2085,7 @@
         ((fn (_ wrong) (if (if (on? "q") (%prefix? "invalid option" (if (null? wrong) "" wrong)) #f) () wrong))
          (if (on? "u")
            ((fn (_ s) (if (null? s) (Str8 append "invalid option: " (first args)) (%set-option! (first args) (List ref 2 s))))
-            (List find (fn (_ s) (str=? (first s) (first args))) %option-specs))
+            (%option-spec (first args)))
            (%set-option! (first args) (if (null? (rest args)) () (first (rest args)))))))
       ((is? "set-environment")
         ; the global environment, or the target session's; a file read
@@ -2186,6 +2219,7 @@
                    (if (on? "f") (command-flag flags "f") ()) (format %tree-format)
                    (if (null? args) %tree-command (first args)))))))
          (if (on? "O") (%tree-order (command-flag flags "O")) ())))
+      ((is? "clock-mode") (pane! (fn (_ id wi) (%clock! id))))
       ((is? "command-prompt")
         (done (%command-prompt! (command-flag flags "p") (command-flag flags "I") (if (null? args) () (first args)))))
       ((is? "confirm-before")
@@ -2257,13 +2291,19 @@
                (pane!
                  (fn (_ id wi)
                    (def p (%pane id))
+                   (def clock (%clock-on? p))
                    (def ss3 (vt-cursor-keys? (%pane-screen p)))
-                   (def bytes (List map (fn (_ b) (%cursor-mode b ss3)) (%key-words args (on? "l") (on? "H"))))
-                   ((fn (self k)
-                      (when (< 0 k)
-                        (do (List for-each (fn (_ bs) (%send-bytes! (%pane-fd p) bs)) bytes)
-                            (self (- k 1)))))
-                    times))))))
+                   (def bytes
+                     (fn (_ words) (List map (fn (_ b) (%cursor-mode b ss3)) (%key-words words (on? "l") (on? "H")))))
+                   ; a clock takes the first key, and all of them when no
+                   ; client is there to have typed one, as tmux's does
+                   (unless (if clock (if (null? %client) #t (if (null? args) (on? "N") #f)) #f)
+                     (do (def every (bytes args))
+                         ((fn (self k now)
+                            (when (< 0 k)
+                              (do (List for-each (fn (_ bs) (%send-bytes! (%pane-fd p) bs)) now)
+                                  (self (- k 1) every))))
+                          times (if clock (bytes (%past-clock! p args (on? "l") (on? "H"))) every)))))))))
          ((fn (_ n) (if (null? n) 1 (%count n))) (command-flag flags "N"))))
       ((if (is? "show-options") #t (is? "show-window-options"))
         (if (null? args)
@@ -2274,9 +2314,9 @@
           ((fn (_ spec)
              (match
                ((null? spec) (if (on? "q") () (Str8 append "invalid option: " (first args))))
-               ((on? "g") (done (%said! (%option-line (first args) (on? "v")))))
+               ((on? "g") (done (%said! (%option-line (first spec) (on? "v")))))
                (#t ())))
-           (List find (fn (_ s) (str=? (first s) (first args))) %option-specs))))
+           (%option-spec (first args)))))
       ((is? "list-keys")
         ((fn (_ r) (if (str? r) r (done (%print-lines! r))))
          (%list-keys (command-flag flags "T") (if (null? args) () (first args)) (on? "1") (on? "N") (on? "a") (command-flag flags "P"))))
@@ -2630,6 +2670,7 @@
 (def %touch-pane!
   (fn (_ p)
     (match
+      ((%clock-on? p) (vt-touch! (vt-origin! (first (%pane-clock p)) (first (%pane-rect p)) (List ref 1 (%pane-rect p)))))
       ((not (null? (%pane-choose p))) (%choose-touch! p))
       ((null? (%pane-copy p)) (vt-touch! (%pane-screen p)))
       (#t (copy-touch! (%pane-copy p))))))
@@ -2764,8 +2805,8 @@
              ((null? spec) ())
              ((eq? (List ref 1 spec) (lit number)) (%num (%option name)))
              ((eq? (List ref 1 spec) (lit key)) ())
-             (#t (%option name))))
-         (List find (fn (_ s) (str=? (first s) name)) %option-specs))))
+             (#t (%option (first spec)))))
+         (%option-spec name))))
     (fn (_ name)
       (match
         ((if (< 0 (str-byte-len name)) (= (ptr-ref (str->ptr name) 0 1) 40) #f) (%format-job (str-byte-sub name 1 (- (str-byte-len name) 1))))
@@ -2831,7 +2872,8 @@
                        (List find (fn (_ x) (if (= x (List ref 2 w)) #f (%holds? (List ref 1 w) x))) %recent)))
               "-" "")
             (if (if (List ref 7 w) (= id (List ref 2 w)) #f) "Z" "")))
-        ((str=? name "pane_in_mode") (yes (%in-mode? p)))
+        ((str=? name "pane_in_mode") (%num (List length (%modes p))))
+        ((str=? name "pane_mode") (if (%in-mode? p) (first (%modes p)) ""))
         ((str=? name "client_width") (%num %cols))
         ((str=? name "client_height") (%num %rows))
         ((str=? name "client_prefix") (yes (if %prefix (str=? %prefix "prefix") #f)))
@@ -2962,10 +3004,11 @@
     (List for-each
       (fn (_ id)
         (%choose-fresh! (%pane id))
+        (%clock-fresh! (%pane id))
         (def p (%pane id))
         (def m (%pane-choose p))
-        (def c (if (null? m) (%pane-copy p) ()))
-        (def h (match ((not (null? m)) (tree-screen (first m))) ((null? c) (%pane-screen p)) (#t (copy-view c))))
+        (def c (if (if (null? m) (not (%clock-on? p)) #f) (%pane-copy p) ()))
+        (def h (match ((%clock-on? p) (first (%pane-clock p))) ((not (null? m)) (tree-screen (first m))) ((null? c) (%pane-screen p)) (#t (copy-view c))))
         (def n (vt-render! h))
         (%out-bytes (vt-out h) n)
         (when (if (null? c) #f (< 0 n)) (do (%draw-matches p c) (%draw-selection p c) (%draw-position p c))))
@@ -2985,6 +3028,7 @@
     (def p (%pane %active))
     (def c
       (match
+        ((%clock-on? p) (vt-cursor (first (%pane-clock p))))
         ((not (null? (%pane-choose p))) (vt-cursor (tree-screen (first (%pane-choose p)))))
         ((null? (%pane-copy p)) (vt-cursor (%pane-screen p)))
         (#t (copy-cursor (%pane-copy p)))))
@@ -3006,7 +3050,11 @@
                        (- (List ref 3 rect) 1)))))
               (#t (%goto (- %rows 1) (%min (+ (str-byte-len (first %prompt)) (- (List ref 2 %prompt) (%scrolled %cols))) (- %cols 1)))))
             (if (if (null? %prompt)
-                  (if (null? (%pane-choose p)) (if (null? (%pane-copy p)) (not (vt-cursor-shown? (%pane-screen p))) #f) #t)
+                  (match
+                    ((%clock-on? p) #t)
+                    ((not (null? (%pane-choose p))) #t)
+                    ((null? (%pane-copy p)) (not (vt-cursor-shown? (%pane-screen p))))
+                    (#t #f))
                   #f)
               ""
               (%esc "[?25h"))))))
@@ -3077,6 +3125,7 @@
 ; it is in it, the pane's last search to search again.
 (def %copy!
   (fn (_ exit)
+    (%clock-under! %active)
     (def p (%pane %active))
     (when (null? (%pane-copy p))
       (do (%set-pane! (%with-copy p (copy-recall (copy-enter (%pane-screen p) exit %vi) (%pane-search p))))
@@ -3128,7 +3177,7 @@
       (do (def c (f was))
           (%set-pane! (%with-copy p c))
           (if (null? c)
-            (do (vt-touch! (%pane-screen p)) (%name-due! %window))
+            (do (%touch-pane! (%pane (%pane-id p))) (%name-due! %window))
             (when (if (copy-selecting? was) #t (if (copy-selecting? c) #t (if (copy-marked? was) #t (copy-marked? c))))
               (copy-touch! c)))))))
 
@@ -3214,6 +3263,7 @@
                (paste-named %paste name))))
           (def zoomed (if zoom (if (%zoomed?) #f (< 1 (List length (%order)))) #f))
           (when zoomed (%zoom!))
+          (%clock-under! %active)
           (def p (%pane %active))
           (def rect (%pane-rect p))
           (%set-pane! (%with-choose p
@@ -3544,6 +3594,7 @@
         (#t (list 2 %sid wi id))))
     (def zoomed (if zoom (if (%zoomed?) #f (< 1 (List length (%order)))) #f))
     (when zoomed (%zoom!))
+    (%clock-under! id)
     (def p (%pane id))
     (def rect (%pane-rect p))
     (def t (tree-start (fn (_ o r) (%tree-items o r filter format kind)) %tree-show (List ref 2 rect) (List ref 3 rect)
@@ -3551,6 +3602,83 @@
     (%set-pane! (%with-choose (%pane id) (list t zoomed command %paste-gen (lit tree))))
     (%choose-touch! (%pane id))
     (%name-due! %window)))
+
+; --- clock-mode ---------------------------------------------------------------
+
+; A pane's clock, tmux's clock mode, is (SCREEN TEXT COLOUR UNDER): the
+; screen it is drawn on, the time and the colour it was drawn with, and
+; whether a mode entered since is over it, as tmux stacks its modes; it
+; shows again as that mode ends.
+
+; Pane ID's clock shown, over any other mode.
+(def %clock!
+  (fn (_ id)
+    (def p (%pane id))
+    (unless (%clock-on? p)
+      (do (%set-pane! (%with-clock p (list () "" () #f)))
+          (%clock-fresh! (%pane id))
+          (%clock-moved! id)))))
+
+; Pane P's clock, when it shows, drawn again if the time, its options or
+; the pane's size changed since it was.
+(def %clock-fresh!
+  (fn (_ p)
+    (when (%clock-on? p)
+      (do (def k (%pane-clock p))
+          (def rows (List ref 2 (%pane-rect p)))
+          (def cols (List ref 3 (%pane-rect p)))
+          (def text (clock-text (%option "clock-mode-style") (Date local (Sys now))))
+          (def colour
+            ((fn (_ c) (if (str=? c "") %plain (%style-on %plain (Str8 append "fg=" c ",bg=" c) %plain)))
+             (%option "clock-mode-colour")))
+          (def size (if (null? (first k)) (pair 0 0) (vt-size (first k))))
+          (def same (if (= (first size) rows) (= (rest size) cols) #f))
+          (unless (if same (if (str=? text (List ref 1 k)) (equal? colour (List ref 2 k)) #f) #f)
+            (do (def screen (if same (first k) (vt-make rows cols)))
+                (def drawn (clock-draw text rows cols (first colour) (List ref 1 colour)))
+                (vt-feed! screen (str->ptr drawn) (str-byte-len drawn))
+                (%set-pane! (%with-clock p (list screen text colour #f)))
+                (%touch-pane! (%pane (%pane-id p)))
+                (%pane-touch! (%pane-id p))))))))
+
+; Another mode to be entered in pane ID: its clock goes under it.
+(def %clock-under!
+  (fn (_ id)
+    (def p (%pane id))
+    (when (%clock-on? p)
+      (do (%set-pane! (%with-clock p ((fn (_ k) (list (first k) (List ref 1 k) (List ref 2 k) #t)) (%pane-clock p))))
+          (%touch-pane! (%pane id))
+          (set! %touched #t)))))
+
+; Pane P's clock put away, as any key does, and what is under it drawn.
+(def %clock-end!
+  (fn (_ p)
+    (%set-pane! (%with-clock p ()))
+    (%touch-pane! (%pane (%pane-id p)))
+    (%clock-moved! (%pane-id p))))
+
+; Pane ID in or out of a clock: drawn, and its windows' names looked at.
+(def %clock-moved!
+  (fn (_ id)
+    (%pane-touch! id)
+    (List for-each (fn (_ w) (%name-due! (first w))) (%windows-of id))))
+; Pane ID changed: rendered here, and by the other sessions that link its
+; window.
+(def %pane-touch! (fn (_ id) (List for-each (fn (_ w) (%window-touch! (%window-id w))) (%windows-of id))))
+(def %windows-of (fn (_ id) (List filter (fn (_ w) (%holds? (List ref 1 w) id)) %windows)))
+
+; What send-keys' ARGS leave for the program of pane P, which shows a
+; clock: their first key, or none at all, puts it away, a character of
+; the key when LITERAL or no key's name.
+(def %past-clock!
+  (fn (_ p args literal hex)
+    (if (null? args) (do (%clock-end! p) ())
+      (do (%clock-end! p)
+          (def a (first args))
+          (def n (Str8 length a))
+          (if (if (< n 2) #t (if hex #t (if literal #f (not (null? (key-name a))))))
+            (rest args)
+            (pair (Str8 sub 1 (- n 1) a) (rest args)))))))
 
 ; --- display-popup ------------------------------------------------------------
 
@@ -3943,11 +4071,11 @@
 (def %set-menu!
   (fn (_ id m)
     (set! %menus (if (null? m) (%but-id id %menus) (pair (pair id m) (%but-id id %menus))))
-    (%menu-touch! id)
+    (%window-touch! id)
     (when (if %done #f (= id (%window-id (%window-at %window)))) (%refresh!))))
-; Window ID's menu changed: rendered here, and by the other sessions that
+; Window ID changed: rendered here, and by the other sessions that
 ; link the window.
-(def %menu-touch!
+(def %window-touch!
   (fn (_ id)
     (set! %touched #t)
     (List for-each
@@ -4114,7 +4242,7 @@
     (def wid (%window-id (%window-at %window)))
     (def takes? (fn (_ i) (%menu-takes? items i)))
     (def is? (fn (_ names) (List any? (fn (_ k) (str=? k key)) names)))
-    (def to! (fn (_ i) (Vector set! 1 i m) (%menu-touch! wid)))
+    (def to! (fn (_ i) (Vector set! 1 i m) (%window-touch! wid)))
     ; from I by STEP to one that can be chosen, or to END
     (def onto (fn (self i step end) (if (if (takes? i) #t (= i end)) i (self (+ i step) step end))))
     ; five that can be chosen from I by STEP, or to END
@@ -4346,6 +4474,10 @@
                      (%prefix ((fn (_ table) (set! %prefix #f) (on (%command! p i n table))) %prefix))
                      (repeats (do (flush!) (on (%command! p i n "prefix"))))
                      ((str=? key (%option "prefix")) (do (flush!) (set! %prefix "prefix") (on (rest k))))
+                     ((%clock-on? pane)
+                       (do (if (null? (%bound "root" key)) (%clock-end! pane)
+                             (do (set! %touched #t) (%run-key! key (List ref 2 (%bound "root" key)))))
+                           (on (rest k))))
                      ((not (null? (%pane-choose pane))) (do (%choose-key! key) (on (rest k))))
                      ((not (null? (%pane-copy pane)))
                        ((fn (_ c) (%copy-do! (first c)) (on (rest c))) (copy-key p i n %vi)))
@@ -4920,12 +5052,12 @@
     (%send! fd (str->ptr s) n)))
 
 ; The options of SCOPE, session, window or server, in name order: x-tmux's
-; window options are mode-keys and menu-*, popup-* and window-status-*, and it has no
+; window options are clock-mode-*, mode-keys, menu-*, popup-* and window-status-*, and it has no
 ; server's.
 (def %sorted-options
   (fn (_ scope)
     (def window?
-      (fn (_ name) (List any? (fn (_ p) (%prefix? p name)) (lit ("menu-" "mode-keys" "popup-" "window-status")))))
+      (fn (_ name) (List any? (fn (_ p) (%prefix? p name)) (lit ("clock-mode-" "menu-" "mode-keys" "popup-" "window-status")))))
     (def server? (fn (_ name) (str=? name "message-limit")))
     (List filter
       (fn (_ s)
@@ -5775,6 +5907,11 @@
   (fn (_ fd)
     (pair fd (if (null? (List find (fn (_ w) (= (first w) fd)) %pending)) (list (lit in)) (list (lit in) (lit out))))))
 
+; How long a poll may wait, in milliseconds: a second, or, with a pane's
+; clock up, to the next second's start.
+(def %beat
+  (fn (_ clocks) (if clocks (+ 1 (Num quotient (- 1000000 (rest (Sys time-of-day))) 1000)) 1000)))
+
 (def %serve
   (fn (self)
     (unless %quit
@@ -5798,7 +5935,8 @@
                   ((%popup-ending? (List ref 22 r)) #t)
                   (#t (List any? (fn (_ fields) (List ref 5 fields)) (List ref 2 r)))))
               %sessions))
-          (def ready (Sys poll fds (match (%soon 0) ((if (null? saying) (not (%job-ending?)) #f) 1000) (#t 100))))
+          (def clocks (List any? %clock-on? %store-panes))
+          (def ready (Sys poll fds (match (%soon 0) ((if (null? saying) (not (%job-ending?)) #f) (%beat clocks)) (#t 100))))
           (set! %soon #f)
           (when (%ready? ready %listen)
             (set! %conns (List append %conns (list (proto-conn (Socket accept %listen))))))
@@ -5829,6 +5967,8 @@
                     (when (if (null? %message) #f (< %until (%micros)))
                       (do (set! %message ()) (%draw-status) (set! %touched #t)))
                     (when (if (< 0 %numbers) (< %numbers (%micros)) #f) (%hide-numbers!))
+                    (when (if clocks (if %done #f (not (null? %client))) #f)
+                      (List for-each (fn (_ id) (%clock-fresh! (%pane id))) (%shown)))
                     (unless %done (List for-each (fn (_ w) (when (List ref 6 w) (%name-due! (first w)))) %windows))
                     (%settle!))))
             %sessions)

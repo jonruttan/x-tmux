@@ -96,3 +96,12 @@ display-message -p gives for the same format and values.
 ```
 ---
     "23:31 13-Feb-09|Fri Friday February 13 044|11PM 23:31:30 02/13/09 2009-02-13|% %q"
+
+### %k and %l, an hour of one digit led by a space
+
+```tmux
+(import x/sys/date)
+(write (List map (fn (_ t) (format-time "%k|%l" (Date from-unix t))) (list 11100 1234567890 0)))
+```
+---
+    (" 3| 3" "23|11" " 0|12")

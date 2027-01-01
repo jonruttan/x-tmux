@@ -75,7 +75,7 @@
 ; many arguments it takes, -1 for no limit.
 (def %commands
   (lit (("bind-key" "nr" "NT" 1 -1) ("break-pane" "d" "nst" 0 0) ("capture-pane" "aCeJNpq" "ESt" 0 0) ("choose-buffer" "NrZ" "FfO" 0 1)
-        ("choose-tree" "NrswZ" "FfOt" 0 1) ("clear-history" "H" "t" 0 0) ("command-prompt" "" "Ip" 0 1) ("confirm-before" "" "p" 1 1)
+        ("choose-tree" "NrswZ" "FfOt" 0 1) ("clear-history" "H" "t" 0 0) ("clock-mode" "" "t" 0 0) ("command-prompt" "" "Ip" 0 1) ("confirm-before" "" "p" 1 1)
         ("copy-mode" "eu" "" 0 0) ("delete-buffer" "" "b" 0 0) ("detach-client" "" "" 0 0)
         ("display-message" "aCIlNpv" "cdFt" 0 1)
         ("display-menu" "MO" "bCHsStTxy" 1 -1) ("display-panes" "" "" 0 0) ("display-popup" "BCEkN" "bdehsStTwxy" 0 -1) ("has-session" "" "t" 0 0) ("if-shell" "bF" "t" 2 3) ("join-pane" "dhv" "st" 0 0)
@@ -352,6 +352,7 @@
         ("choose-buffer" . "[-kNrZ] [-F format] [-f filter] [-K key-format] [-O sort-order] [-t target-pane] [template]")
         ("choose-tree" . "[-GhikNrswyZ] [-F format] [-f filter] [-K key-format] [-O sort-order] [-t target-pane] [template]")
         ("clear-history" . "[-H] [-t target-pane]")
+        ("clock-mode" . "[-t target-pane]")
         ("command-prompt" . "[-1CbeFiklNP] [-I inputs] [-p prompts] [-t target-client] [-T prompt-type] [template]")
         ("confirm-before" . "[-by] [-c confirm-key] [-p prompt] [-t target-client] command")
         ("copy-mode" . "[-dekHMqSu] [-s src-pane] [-t target-pane]")

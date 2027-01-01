@@ -56,6 +56,7 @@ kill-session
 | `s` `w`              | choose a session; a window, from a tree of them    |
 | `:`                  | the command prompt                                 |
 | `<`                  | a menu for the window                              |
+| `t`                  | a clock over the pane, until a key                 |
 | `C-b`                | a C-b to the pane                                  |
 
 ## Panes
@@ -217,7 +218,7 @@ list-commands -F '#{command_list_alias}' list-keys       # -> lsk
 | a `-d` session's panes have 23 rows         | 24: no status line yet        |
 | `list-sessions -F FORMAT` prints the usual line | the format                |
 | a command x-tmux lacks says `not in x-tmux` | runs                          |
-| lacks `find-window` `clock-mode`            | has them                      |
+| lacks `find-window`                         | has it                        |
 | `popup` and `menu` take no `-c` or mouse    | take them                     |
 | `list-keys` lists no copy-mode table        | lists its keys too            |
 | the socket is `/tmp/x-tmux-UID/NAME`        | `/tmp/tmux-UID/NAME`          |
