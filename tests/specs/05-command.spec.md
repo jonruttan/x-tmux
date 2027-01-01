@@ -154,3 +154,11 @@ message is the one tmux 3.8 shows on its status line for the same line.
 ```
 ---
     ("[-BCEkN] [-b border-lines] [-d start-directory] [-e environment] [-h height] [-s style] [-S border-style] [-t target-pane] [-T title] [-w width] [-x position] [-y position] [shell-command [argument ...]]" "popup")
+
+### display-menu's usage without -c, and its flags up to the first item, a block among its arguments
+
+```tmux
+(write (list (command-usage "display-menu") (command-parse "menu -O -C - -x W One o {killp} '' -Two t 'setb x'")))
+```
+---
+    ("[-MO] [-b border-lines] [-C starting-choice] [-H selected-style] [-s style] [-S border-style] [-t target-pane] [-T title] [-x position] [-y position] name [key] [command] ..." (#t (("display-menu" (("O" . #t) ("C" . "-") ("x" . "W")) ("One" "o" "killp" "" "-Two" "t" "setb x") (2)))))
