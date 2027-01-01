@@ -73,7 +73,7 @@ order from `list-buffers`, a sample as it writes one, and the list as
 (import tmux/tree tree-enter tree-screen)
 (def items (list (list "b2" "buffer2" "18:19: third") (list "n" "named" "18:19: a named buffer")
                  (list "b1" "buffer1" "18:19: second\\nline two") (list "b0" "buffer0" "18:19: first one")))
-(def t (tree-enter (fn (_ o r) items) (fn (_ tag cols rows) (list "third")) 24 80 (list 'creation 'name 'size) () #f 'normal))
+(def t (tree-enter (fn (_ o r f) items) (fn (_ tag cols rows) (list "third")) 24 80 (list 'creation 'name 'size) () #f 'normal))
 (write (List map (fn (_ r) (Str8 trim-right (vt-row (tree-screen t) r))) (list 0 1 3 4 12 13 14 23)))
 ```
 ---
@@ -84,7 +84,7 @@ order from `list-buffers`, a sample as it writes one, and the list as
 ```tmux
 (import tmux/tree tree-enter tree-key tree-screen tree-tagged)
 (def items (list (list "b2" "buffer2" "18:19: third") (list "n" "named" "18:19: a named buffer")))
-(def t (first (tree-key (tree-enter (fn (_ o r) items) (fn (_ tag cols rows) ()) 24 80 (list 'creation 'name 'size) () #f 'normal) "t")))
+(def t (first (tree-key (tree-enter (fn (_ o r f) items) (fn (_ tag cols rows) ()) 24 80 (list 'creation 'name 'size) () #f 'normal) "t")))
 (def esc (first (spec-bytes "^")))
 (def shown (fn (_ s) (if (null? (Str8 index-of esc s)) s (Str8 join "^" (Str8 split esc s)))))
 (write (list (tree-tagged t) (List map shown (capture-lines (tree-screen t) (capture-range (tree-screen t) "0" "1") #t #f #f #f))))
@@ -97,7 +97,7 @@ order from `list-buffers`, a sample as it writes one, and the list as
 ```tmux
 (import tmux/tree tree-enter tree-key tree-screen tree-current tree-order)
 (def items (list (list "b2" "buffer2" "x") (list "n" "named" "y") (list "b1" "buffer1" "z") (list "b0" "buffer0" "w")))
-(def t (tree-enter (fn (_ o r) items) (fn (_ tag cols rows) ()) 24 80 (list 'creation 'name 'size) () #f 'normal))
+(def t (tree-enter (fn (_ o r f) items) (fn (_ tag cols rows) ()) 24 80 (list 'creation 'name 'size) () #f 'normal))
 (def picked (tree-key t "2"))
 (def row (fn (_ t r) (Str8 trim-right (vt-row (tree-screen t) r))))
 (def off (first (tree-key t "v")))
@@ -113,12 +113,25 @@ order from `list-buffers`, a sample as it writes one, and the list as
 ```tmux
 (import tmux/tree tree-enter tree-key tree-screen tree-current)
 (def items (list (list "b2" "buffer2" "x") (list "n" "named" "y") (list "b1" "buffer1" "z") (list "b0" "buffer0" "w")))
-(def t (tree-enter (fn (_ o r) items) (fn (_ tag cols rows) ()) 12 80 (list 'creation 'name 'size) () #f 'normal))
+(def t (tree-enter (fn (_ o r f) items) (fn (_ tag cols rows) ()) 12 80 (list 'creation 'name 'size) () #f 'normal))
 (write (list (tree-current (first (tree-key t "Up"))) (tree-current (first (tree-key (first (tree-key t "End")) "Down")))
   (Str8 trim-right (vt-row (tree-screen t) 6))))
 ```
 ---
     ("b0" "b2" "")
+
+### a filter keeps its items and is noted in the title, every item shown when it keeps none; c lets it go, the selection kept
+
+```tmux
+(import tmux/tree tree-start tree-key tree-screen)
+(def items (list (list "a" "a" "x") (list "b" "b" "y")))
+(def build (fn (_ o r f) (if (null? f) items (List filter (fn (_ it) (str=? (first it) f)) items))))
+(def start (fn (_ cols f) (tree-start build (fn (_ tag cols rows) ()) 24 cols (list 'creation) () #f 'normal () () f)))
+(def rows (fn (_ t) (List map (fn (_ r) (Str8 trim-right (vt-row (tree-screen t) r))) (list 0 1 12))))
+(write (list (rows (start 80 "b")) (rows (start 80 "z")) (rows (first (tree-key (start 80 "b") "c")))))
+```
+---
+    (("(0) b: y" "" "┌ b (sort: creation) (filter: active) ─────────────────────────────────────────┐") ("(0) a: x" "(1) b: y" "┌ a (sort: creation) (filter: no matches) ─────────────────────────────────────┐") ("(0) a: x" "(1) b: y" "┌ b (sort: creation) ──────────────────────────────────────────────────────────┐"))
 
 ## the tree
 
@@ -136,7 +149,7 @@ of two windows, the second of two panes, and b of one.
                 (list "a1" "1" "two" (list (list "p1" "0" "bash-" () #f #t) (list "p2" "1" "bash*" () #f #t)) #t #t))
           #t #f)
         (list "b" "b" "1 windows" (list (list "b0" "0" "bee*" (list (list "p3" "0" "bash*" () #f #t)) #f #t)) #t #f)))
-(def t (tree-start (fn (_ o r) items) (fn (_ tag cols rows) ()) 24 80 (list 'index 'name) () #f 'normal "preview" "a0"))
+(def t (tree-start (fn (_ o r f) items) (fn (_ tag cols rows) ()) 24 80 (list 'index 'name) () #f 'normal "preview" "a0" ()))
 (write (List map (fn (_ r) (Str8 trim-right (vt-row (tree-screen t) r))) (list 0 1 2 3 4 5 6 7 8 12)))
 ```
 ---
@@ -149,7 +162,7 @@ of two windows, the second of two panes, and b of one.
 (def items
   (list (list "a" "a" "2 windows" (list (list "a0" "0" "one*" () #f #t) (list "a1" "1" "two" () #f #t)) #t #f)
         (list "b" "b" "1 windows" (list (list "b0" "0" "bee*" () #f #t)) #f #f)))
-(def t (tree-enter (fn (_ o r) items) (fn (_ tag cols rows) ()) 24 80 (list 'index 'name) () #f 'normal))
+(def t (tree-enter (fn (_ o r f) items) (fn (_ tag cols rows) ()) 24 80 (list 'index 'name) () #f 'normal))
 (def key (fn (_ t k) (first (tree-key t k))))
 (def row (fn (_ t r) (Str8 trim-right (vt-row (tree-screen t) r))))
 (def opened (key (key t "End") "Right"))
@@ -167,7 +180,7 @@ of two windows, the second of two panes, and b of one.
 (import tmux/tree tree-enter tree-key tree-build tree-screen tree-tagged)
 (def items
   (list (list "a" "a" "2 windows" (list (list "a0" "0" "one*" () #f #t) (list "a1" "1" "two" () #f #t)) #t #f)))
-(def t (tree-enter (fn (_ o r) items) (fn (_ tag cols rows) ()) 24 80 (list 'index 'name) () #f 'normal))
+(def t (tree-enter (fn (_ o r f) items) (fn (_ tag cols rows) ()) 24 80 (list 'index 'name) () #f 'normal))
 (def key (fn (_ t k) (first (tree-key t k))))
 (def one (key (key t "Down") "t"))
 (def top (key (key (key one "Up") "Up") "t"))

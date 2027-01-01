@@ -58,6 +58,8 @@
 #             Enter running an item; C-b < on the window's name and C-b >,
 #             whose h splits the pane
 #   clock     C-b t: the time over the pane, a key putting it away
+#   find      C-b f and a text on the screen: the tree of the panes that
+#             have it, c showing every one
 #   windows   C-b c, 1, l, n, p: windows made and shown, the status line
 #             listing them with tmux's flags; a missing number refused for
 #             a moment; C-b & asked, a no keeping the window and a yes
@@ -612,6 +614,21 @@ check "clock -- the pane is in clock-mode" "$(xb display -p '#{pane_in_mode} #{p
 tmux send-keys -t "$s" x
 sleep 1
 check "clock -- a key puts it away and is not typed" "$(xb display -p '#{pane_in_mode}')$(screen | grep -c 'x$\|##')" "00"
+
+# find: the text is on the pane's screen, so the filter keeps it
+tmux send-keys -t "$s" 'clear; echo find-me' Enter
+sleep 1
+tmux send-keys -t "$s" C-b f
+wait_for '(find-window)'
+tmux send-keys -t "$s" 'd-me' Enter
+wait_for '(filter: active)'
+check "find -- C-b f asks for a text and shows the panes that have it" \
+	"$(screen | grep -c '(filter: active)') $(xb display -p '#{pane_mode} #{C:d-me}')" "1 tree-mode 1"
+tmux send-keys -t "$s" c
+sleep 1
+check "find -- c lets the filter go" "$(screen | grep -c '(filter')$(screen | grep -c '(view: preview)')" "01"
+tmux send-keys -t "$s" q
+sleep 1
 
 # the screen as the copy checks left it, for attach's
 tmux send-keys -t "$s" 'clear; echo still-here' Enter

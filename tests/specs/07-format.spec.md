@@ -105,3 +105,41 @@ display-message -p gives for the same format and values.
 ```
 ---
     (" 3| 3" "23|11" " 0|12")
+
+## matching
+
+What tmux 3.8a's display-message -p gives for the same format.
+
+### m: a glob that matches the whole of a text, a regular expression anywhere in it, and either case
+
+```tmux
+(def look (fn (_ n) (if (str=? n "window_name") "alpha" ())))
+(def all (fn (_ fs) (List map (fn (_ f) (format-expand f look)) fs)))
+(write (list (all (list "#{m:al*,#{window_name}}" "#{m:al,#{window_name}}" "#{m:#{window_name},alpha}" "#{m:AL*,alpha}"))
+             (all (list "#{m/r:^al,#{window_name}}" "#{m/r:^(al|ga),gamma}" "#{m/r:^pha,alpha}" "#{m/r:[,x}"))
+             (all (list "#{m/i:AL*,#{window_name}}" "#{m/ri:AL,alpha}" "#{m/ir:AL,alpha}"))))
+```
+---
+    (("1" "0" "1" "0") ("1" "1" "0" "0") ("1" "1" "1"))
+
+### m's glob ends at the first comma, the text being all after it; with no comma there is nothing
+
+```tmux
+(def look (fn (_ n) ()))
+(write (List map (fn (_ f) (format-expand f look))
+  (list "#{m:*a,b*,alpha}" "#{m:a,a,b}" "#{m:*a#,b*,xa#,by}" "#{m:,}" "#{m:,a}" "#{m:a}")))
+```
+---
+    ("1" "0" "1" "1" "0" "")
+
+### C: the first of the screen's lines that has the glob, by number from 1; 0 for none, or with no screen
+
+```tmux
+(def look (fn (_ n) (if (str=? n "C:") "\n\nNeedle one\nx1 a,b [z]\nlast" ())))
+(def all (fn (_ fs) (List map (fn (_ f) (format-expand f look)) fs)))
+(write (list (all (list "#{C:needle}" "#{C:Needle}" "#{C:N?edle}" "#{C:x[1]}" "#{C:a,b}" "#{C:last }" "#{C:}"))
+             (all (list "#{C/i:needle}" "#{C/r:^Nee.*e$}" "#{C/ri:^nee}" "#{C/r:^eed}" "#{C/r:st$}" "#{C/r:[}"))
+             (format-expand "#{?#{C:one},y,n}" look) (format-expand "#{C:one}" (fn (_ n) ()))))
+```
+---
+    (("0" "3" "3" "4" "4" "0" "1") ("3" "3" "3" "0" "5" "0") "y" "0")

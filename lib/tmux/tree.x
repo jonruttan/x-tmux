@@ -23,20 +23,23 @@
 ; none of its siblings has, PARENT the parent's tag.
 ;
 ; A tree is (LINES CURRENT OFFSET TAGGED ORDER REVERSED PREVIEW ROWS COLS
-; HEIGHT SCREEN BUILD SHOW ORDERS VIEW STATES ITEMS): CURRENT the selected
-; line's place, OFFSET the first shown, TAGGED the tagged items' tags,
-; ORDER the sort order and REVERSED whether it is turned about, PREVIEW
-; normal, big or off, HEIGHT the rows the list has, SCREEN the screen it
-; is drawn on, BUILD (fn (_ order reversed)) answering the items, SHOW (fn
-; (_ tag cols rows)) answering the lines that preview one, or a procedure
-; (fn (_ row col)) answering the text that draws it there, ORDERS the
-; orders O steps through, VIEW the view's name for the title or nil,
-; STATES the items opened and closed since they were built, (TAG . OPEN).
+; HEIGHT SCREEN BUILD SHOW ORDERS VIEW STATES ITEMS FILTER NONE): CURRENT
+; the selected line's place, OFFSET the first shown, TAGGED the tagged
+; items' tags, ORDER the sort order and REVERSED whether it is turned
+; about, PREVIEW normal, big or off, HEIGHT the rows the list has, SCREEN
+; the screen it is drawn on, BUILD (fn (_ order reversed filter))
+; answering the items, SHOW (fn (_ tag cols rows)) answering the lines
+; that preview one, or a procedure (fn (_ row col)) answering the text
+; that draws it there, ORDERS the orders O steps through, VIEW the view's
+; name for the title or nil,
+; STATES the items opened and closed since they were built, (TAG . OPEN),
+; FILTER what BUILD keeps the items by, nil for all of them, NONE whether
+; it kept none, and so all of them show.
 ;
 ; tree-key takes a key by tmux's name: (TREE DONE KEY), DONE when the key
 ; ends the mode, KEY what is left for the mode to do, an item's key
-; turned to Enter, or nil when the tree took it.  Searching, filtering,
-; help, the menu and the mouse are not here.
+; turned to Enter, or nil when the tree took it.  Searching, typing a
+; filter, help, the menu and the mouse are not here.
 
 (module tmux/tree)
 
@@ -66,6 +69,8 @@
 (def %view (fn (_ t) (List ref 14 t)))
 (def %states (fn (_ t) (List ref 15 t)))
 (def %item-list (fn (_ t) (List ref 16 t)))
+(def %filter (fn (_ t) (List ref 17 t)))
+(def %none? (fn (_ t) (List ref 18 t)))
 (def %size (fn (_ t) (List length (%lines-of t))))
 (def %with
   (fn (_ t k v) ((fn (self xs i) (if (null? xs) () (pair (if (= i k) v (first xs)) (self (rest xs) (+ i 1))))) t 0)))
@@ -96,14 +101,14 @@
 ; given, PREVIEW normal, or off or big.
 (def tree-enter
   (fn (_ build show rows cols orders order reversed preview)
-    (tree-start build show rows cols orders order reversed preview () ())))
+    (tree-start build show rows cols orders order reversed preview () () ())))
 ; tree-enter's tree, VIEW the view's name, the item tagged START
-; selected when there is one.
+; selected when there is one, its items kept by FILTER.
 (def tree-start
-  (fn (_ build show rows cols orders order reversed preview view start)
+  (fn (_ build show rows cols orders order reversed preview view start filter)
     (def t (tree-build
              (list () 0 0 () (if (null? order) (first orders) order) reversed preview rows cols rows () build show orders
-               view () ())))
+               view () () filter #f)))
     (if (null? start) t (tree-select t start))))
 
 ; T with the line of the item tagged TAG selected, and drawn, when there
@@ -117,16 +122,19 @@
     ((fn (self xs i) (match ((null? xs) -1) ((equal? (first (first xs)) tag) i) (#t (self (rest xs) (+ i 1)))))
      (%lines-of t) 0)))
 
-; T built again: its items asked for, its lines laid out from them, the
-; selected one kept by its tag, or its place when it is gone, the list's
-; height set and the offset keeping the selected line shown, the tags of
-; items gone dropped.
+; T built again: its items asked for, all of them when its filter keeps
+; none, its lines laid out from them, the selected one kept by its tag,
+; or its place when it is gone, the list's height set and the offset
+; keeping the selected line shown, the tags of items gone dropped.
 (def tree-build
   (fn (_ t)
     (def was (tree-current t))
-    (def items ((%build t) (%order t) (%reversed t)))
+    (def ask (fn (_ filter) ((%build t) (%order t) (%reversed t) filter)))
+    (def kept (ask (%filter t)))
+    (def none (if (null? kept) (not (null? (%filter t))) #f))
+    (def items (if none (ask ()) kept))
     (def all (%all-tags items))
-    (def laid (%with t 16 items))
+    (def laid (%with (%with t 16 items) 18 none))
     (def lines (%lay-out laid))
     (def found ((fn (self xs i) (match ((null? xs) -1) ((equal? (first (first xs)) was) i) (#t (self (rest xs) (+ i 1)))))
                 lines 0))
@@ -279,6 +287,7 @@
         (if (if (List ref 8 line) #t (List ref 7 line)) (took (first (tree-down t #f))) (built (%with t 15 (pair (pair (first line) #t) (%states t))))))
       ((is? (lit ("M--" "M-+")))
         (built (%with t 15 (List append (List map (fn (_ it) (pair (first it) (str=? key "M-+"))) (%item-list t)) (%states t)))))
+      ((str=? key "c") (built (%with t 17 ())))
       ((str=? key "v")
         (built (%with t 6 (match ((eq? (%preview t) (lit off)) (lit big))
                                  ((eq? (%preview t) (lit normal)) (lit off))
@@ -407,7 +416,11 @@
           (out! (Str8 append (%at (- sy 1) 0) (%corner 148) (bar (- w 2)) (%corner 152)))
           (def title (Str8 append " " (List ref 1 line) " (sort: " (symbol->str (%order t)) (if (%reversed t) ", reversed" "") ")"
                        (if (null? (%view t)) "" (Str8 append " (view: " (%view t) ")"))))
-          (when (<= (str-byte-len title) (- w 2)) (out! (Str8 append (%at h 1) title " ")))
+          ; the filter's note, and the space that ends the title
+          (def note (match ((null? (%filter t)) "") ((%none? t) " (filter: no matches)") (#t " (filter: active)")))
+          (def wide (str-byte-len title))
+          (when (<= wide (- w 2))
+            (out! (Str8 append (%at h 1) title (if (<= (+ wide (str-byte-len note) 1) (- w 2)) note "") " ")))
           (out! %plain)
           (def bx (- w 4))
           (def by (- sy (+ h 2)))

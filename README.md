@@ -46,6 +46,7 @@ The prefix is C-b, and after it, as tmux binds its keys:
     ;     the pane active before
     q     show the panes' numbers; a digit then picks that pane
     t     show a clock over the active pane, until a key
+    f     search every pane for a text, and choose from those that have it
     {     swap the active pane with the one before it
     }     swap it with the one after it
     C-o   rotate the panes forward through their places
@@ -105,7 +106,7 @@ select-pane, last-pane, select-window, next-window, previous-window,
 last-window, rename-window, resize-pane, swap-pane, rotate-window,
 select-layout, next-layout, previous-layout, display-panes, copy-mode,
 paste-buffer, list-buffers, choose-buffer, delete-buffer, set-buffer,
-choose-tree, clock-mode, display-menu, display-popup, send-prefix, switch-client and
+choose-tree, find-window, clock-mode, display-menu, display-popup, send-prefix, switch-client and
 detach-client, those of the
 shell below,
 with command-prompt,
@@ -155,16 +156,31 @@ tmux draws them.  The list takes choose-buffer's keys, and:
     M-+ M--                  open, or shut, every session
     Enter, or its key        switch to it, as TEMPLATE, `switch-client -Zt '%%'`
     O r                      sort by index or name, or turn it about
+    c                        show every pane again, the filter let go
 
 `%%` is the item's target, `=SESSION:`, `=SESSION:WINDOW.` or
 `=SESSION:WINDOW.%PANE`, and `switch-client` to a pane makes it active,
 `-Z` keeping a zoomed window zoomed.  `-f` keeps the panes its filter
-is true for and what holds them, `-F` is each line's text after the
+is true for and what holds them, or every pane when it is true for
+none, and the title says `(filter: active)` or `(filter: no matches)`;
+typing one with `f` is not here.  `-F` is each line's text after the
 name, and the formats have `session_format`, `window_format`,
 `pane_format` and `pane_flags`.  The `activity` and `z` orders, `-G`
 `-h` `-i` `-k` `-K` `-y`, killing with `x` `X`, marking, the `:`
 prompt, `<` `>` scrolling the preview, the `H` and `i` keys, and the
-preview following a pane's changes until a key are not here.
+preview following a pane's changes until a key are not here.  A pane
+already in tree mode stays as it is.
+
+    find-window, findw [-CiNrTZ] [-t PANE] TEXT
+
+`find-window`, asked for by C-b `f`, is `choose-tree` with a filter that
+keeps the panes TEXT is found in: on the screen, a line of it, not the
+history, with `-C`, in the window's name with `-N`, in the pane's title
+with `-T`, which here is always the host, and in any of them with none
+of the three.  TEXT is a glob, `*` `?` and `[...]`, or a regular
+expression with `-r`, `-i` takes either case, and `-Z` zooms the window
+while the tree shows.  A comma in TEXT ends it for the name and the
+title, and formats in it are expanded, as tmux has it.
 
     display-menu, menu [-MO] [-b LINES] [-C ITEM] [-H STYLE] [-s STYLE] [-S STYLE] [-t PANE]
         [-T TITLE] [-x X] [-y Y] NAME KEY COMMAND ...
@@ -346,11 +362,13 @@ with a box under them previewing the selected one:
     d D                      delete it, or the tagged ones
     O r                      the next sort order, or turn it about
     v                        a bigger preview, none, or the usual
+    c                        show every buffer again, the filter let go
     q Escape C-g             leave
 
 `-Z` zooms the window while the list shows, `-N` starts with no
-preview, and `-f` keeps the buffers its filter is true for.  Searching,
-filtering, help and the editor of tmux's buffer mode are not here.
+preview, and `-f` keeps the buffers its filter is true for, as
+choose-tree's does.  Searching, typing a filter, help and the editor of
+tmux's buffer mode are not here.
 
 ## The screen
 
@@ -471,7 +489,10 @@ hidden and strikethrough, `no` before one taking it away; `none` and
 format over the style of its part.
 
 A format is tmux's: `#{NAME}`; `#{?COND,A,B}`; `#{==:A,B}`, `!=`, `<`,
-`>`, `<=`, `>=`, `||` and `&&`; `#{=N:X}` and `#{=-N:X}` cut to N
+`>`, `<=`, `>=`, `||` and `&&`; `#{m:GLOB,X}`, 1 when GLOB matches all
+of X, and `#{C:GLOB}`, the number of the first line on the pane's screen
+GLOB is found in, or 0, each with `/r` for a regular expression and `/i`
+for either case of A to Z, as `#{m/ri:P,X}`; `#{=N:X}` and `#{=-N:X}` cut to N
 characters; `#{l:X}`, `#{b:X}` and `#{d:X}`; the letters `#H #h #D #P
 #T #S #I #W #F`; `##`, `#,` and `#}`; `#(COMMAND)`, the last line COMMAND
 wrote, run with `sh -c` the first time it is asked for and again a

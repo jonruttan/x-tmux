@@ -57,6 +57,7 @@ kill-session
 | `:`                  | the command prompt                                 |
 | `<`                  | a menu for the window                              |
 | `t`                  | a clock over the pane, until a key                 |
+| `f`                  | search every pane, and choose from what has it     |
 | `C-b`                | a C-b to the pane                                  |
 
 ## Panes
@@ -171,6 +172,7 @@ list-commands -F '#{command_list_alias}' list-keys       # -> lsk
 | `#F` `#T` `#H`            | window flags; pane title; host               |
 | `#{?COND,A,B}`            | A when COND holds, else B                    |
 | `#{==:A,B}` `!=` `<` `>` `\|\|` `&&` | 1 or 0                            |
+| `#{m:P,X}` `#{C:P}`       | 1 when glob P matches X; P's line on screen  |
 | `#{=N:X}` `#{=-N:X}`      | X cut to its first N characters; its last N  |
 | `#{b:X}` `#{d:X}`         | a path's last part; the rest                 |
 | `#[STYLE]`                | a style: `fg=` `bg=` and attributes          |
@@ -218,7 +220,6 @@ list-commands -F '#{command_list_alias}' list-keys       # -> lsk
 | a `-d` session's panes have 23 rows         | 24: no status line yet        |
 | `list-sessions -F FORMAT` prints the usual line | the format                |
 | a command x-tmux lacks says `not in x-tmux` | runs                          |
-| lacks `find-window`                         | has it                        |
 | `popup` and `menu` take no `-c` or mouse    | take them                     |
 | `list-keys` lists no copy-mode table        | lists its keys too            |
 | the socket is `/tmp/x-tmux-UID/NAME`        | `/tmp/tmux-UID/NAME`          |
